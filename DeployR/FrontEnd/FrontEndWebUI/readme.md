@@ -14,6 +14,7 @@ A self-hosted, JSON-driven setup wizard for DeployR's custom web page support. D
 | `Publish-WebUITaskSequences.ps1` | Queries DeployR for task sequences tagged `FrontEnd` and publishes `tasksequences.json`. |
 | `Set-WebUIApplications.ps1` | Runs later **inside the selected task sequence** to turn selected application IDs into `TSENVLIST:Applications`. |
 | `URL-Variables.md` | Bootstrap URL template, supported query inputs, and posted variable names. |
+| [CHANGELOG.md](./CHANGELOG.md) | Dated history of WebUI changes. |
 
 The generated `applications.json` and `tasksequences.json` files are not checked in; run the publishers to create them. Both catalogs contain arrays of `{ "id": "<DeployR GUID>", "displayName": "Friendly name" }` objects. The browser never uses a DeployR passcode or queries the DeployR PowerShell module directly.
 
