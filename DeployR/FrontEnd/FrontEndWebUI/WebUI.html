@@ -301,7 +301,7 @@
       function values() {
         const mode = selected('naming-choice');
         const join = selected('join-choice');
-        const result = { NamingStrategy: mode, WorkplaceJoin: join, FINISHACTION: field('finish-action'), Peering: $('peering').checked ? 'True' : 'False' };
+        const result = { WebUIRan: 'True', NamingStrategy: mode, WorkplaceJoin: join, FINISHACTION: field('finish-action'), Peering: $('peering').checked ? 'True' : 'False' };
         if (mode === 'Manual' || mode === 'HardwareBased' || mode === 'HyperVVMName' || mode === 'CurrentComputerName') result.ComputerName = updateName();
         if (mode === 'HardwareBased') result.HardwareIdType = $('hardware-id').selectedOptions[0]?.dataset.type;
         if (field('domain-suffix')) result.DomainSuffix = field('domain-suffix');

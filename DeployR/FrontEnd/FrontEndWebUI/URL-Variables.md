@@ -66,6 +66,7 @@ The form submits by native `POST` to `deployr://submit`, the mechanism in the de
 
 | Variable | When / value |
 | --- | --- |
+| `WebUIRan` | Always `True` on a successful manual or automatic form submission; not posted if setup or validation prevents submission. |
 | `NamingStrategy` | Always: `None` (keep existing), `Manual`, `HardwareBased`, `HyperVVMName`, or `CurrentComputerName`. Defaults to `HyperVVMName` on Microsoft Virtual Machines with a supplied VM name, or `CurrentComputerName` on other devices when `isvm=False` and a computer name is supplied. Otherwise defaults to `None`. |
 | `ComputerName` | Manual, hardware-based, supplied Hyper-V VM name, or existing DeployR `ComputerName` variable, at most 15 characters; not posted when keeping the existing name. |
 | `HardwareIdType` | Hardware-based naming only: `Serial` or `MAC`. |
