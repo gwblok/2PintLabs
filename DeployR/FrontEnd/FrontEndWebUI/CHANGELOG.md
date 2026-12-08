@@ -4,6 +4,7 @@ Notable WebUI changes are recorded by date. Earlier entries were reconstructed f
 
 ## 26.12.8
 
+- Default to **Use ComputerName variable** on physical devices when DeployR supplies `ISVM=False` and a computer name.
 - Added Pause and Resume controls for the automatic-submission countdown, preserving the remaining time.
 - Added **Use ComputerName variable** to preview and submit the existing DeployR `ComputerName` value.
 - Made the `computername` URL query key case-insensitive.
