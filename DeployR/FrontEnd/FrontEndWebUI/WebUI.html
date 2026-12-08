@@ -225,7 +225,8 @@
       };
       const hyperVVMName = availableValue('hypervvmname');
       const hyperVHostName = availableValue('hypervhostname');
-      const currentComputerName = availableValue('computername');
+      const computerNameKey = [...query.keys()].find((key) => key.toLowerCase() === 'computername') || 'computername';
+      const currentComputerName = availableValue(computerNameKey);
       let config;
       let step = 0;
       let apps = [];

@@ -33,6 +33,16 @@ The generated `applications.json` and `tasksequences.json` files are not checked
 
 To offer the current DeployR `ComputerName` variable as a naming choice, include `&computername=%COMPUTERNAME%` in `CustomWebUrl` and ensure the variable is set before the URL is expanded. The option is disabled if the value is missing, `NA`, or unexpanded. An invalid name blocks continuation; a valid selection is shown in the preview and review and posted as `ComputerName` with `NamingStrategy=CurrentComputerName`. This is separate from the WinPE hostname shown by **Keep existing name**. Existing default selections are unchanged.
 
+### Optional: generate a computer name in a lab
+
+To populate `ComputerName` automatically in WinPE for lab testing:
+
+1. Alongside `postauth.ps1` and `Create-ExtraVariables.ps1`, add [`Build-ComputerName.ps1`](https://github.com/2pintsoftware/2Pint-DeployR/blob/main/WinPE/Build-ComputerName.ps1) from the same WinPE folder to the root of the Extra Files content item.
+2. Update the boot media to include the files. During post-authentication, the supplied `postauth.ps1` loads `Build-ComputerName.ps1` when present. The script generates a hardware-based name and sets the DeployR `ComputerName` variable using `-DeployR`; it does not rename WinPE. DeployR's `TSENV` drive must be available.
+3. Include `&computername=%COMPUTERNAME%` in `CustomWebUrl` and verify the variable is populated before URL expansion. In the wizard, select **Use ComputerName variable** to preview and submit the generated name.
+
+This lab sample overwrites any existing `ComputerName` variable during post-authentication. Review its naming rules and test on representative hardware before using it broadly. Both sample scripts write `Create-ExtraVariables.log` with `-Force`, so the computer-name transcript replaces the inventory transcript when both run.
+
 ## Hyper-V naming and host inventory
 
 Microsoft Virtual Machines now offer **Use HyperV Machine Name** on the Device page. When a VM name is supplied, this option is selected by default, displays the actual name in the preview and review, and posts it as `ComputerName` with `NamingStrategy=HyperVVMName`. The make/model strip also appends the host name, for example **Running on HV01**, when available.
