@@ -16,8 +16,10 @@
     .topbar-inner { max-width: 1120px; height: 100%; margin: auto; padding: 0 20px; display: grid; grid-template-columns: 32% minmax(0, 1fr) auto; align-items: center; gap: 12px; }
     .brand-image { display: block; width: 124px; height: auto; max-height: 34px; }
     .brand-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
-    .countdown { width: 124px; flex: none; color: var(--muted); font-size: 11px; line-height: 1.2; }
-    .countdown strong { display: block; margin-top: 2px; font-size: 14px; color: var(--blue-dark); font-variant-numeric: tabular-nums; }
+    .countdown { width: 150px; flex: none; color: var(--muted); font-size: 11px; line-height: 1.2; }
+    .countdown-controls { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+    .countdown strong { font-size: 14px; color: var(--blue-dark); font-variant-numeric: tabular-nums; }
+    .countdown button { padding: 1px 5px; border: 1px solid var(--blue-dark); border-radius: 3px; background: white; color: var(--blue-dark); font-size: 11px; }
     .product-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .product-icon { width: 30px; height: 30px; flex: none; }
     .product-name { font-size: 22px; font-weight: 500; line-height: 1; }
@@ -88,6 +90,17 @@
     .secondary { background: white; color: var(--blue-dark); border: 1px solid var(--blue); }
     .primary { background: var(--green); color: white; border: 1px solid var(--green); }
     .primary:hover { background: var(--green-dark); }
+    @media (max-width: 900px) {
+      .topbar { background: linear-gradient(103deg, #fff 0 62%, var(--green-dark) 62.2% 100%); }
+      .topbar-inner { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+      .brand-group { gap: 6px; }
+      .brand-image { width: 65px; }
+      .countdown { width: auto; }
+      .countdown > span { display: none; }
+      .product-icon { width: 24px; height: 24px; }
+      .product-name { font-size: 17px; }
+      .top-meta { display: none; }
+    }
     @media (max-width: 700px) {
       .topbar-inner, .shell { padding-left: 12px; padding-right: 12px; }
       .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 8px; }
@@ -98,16 +111,11 @@
       .step[aria-current="step"] { border-left: 0; border-bottom-color: var(--green); }
       .content { padding: 14px 12px; }
       .grid, .app-list, .device-grid, .review-groups { grid-template-columns: minmax(0, 1fr); }
-      .topbar { background: linear-gradient(103deg, #fff 0 40%, var(--green-dark) 40.2% 100%); }
-      .topbar-inner { grid-template-columns: 38% minmax(0, 1fr); }
-      .brand-image { width: 108px; }
-      .countdown { display: none; }
-      .top-meta { display: none; }
     }
   </style>
 </head>
 <body>
-  <header class="topbar"><div class="topbar-inner"><div class="brand-group"><img class="brand-image" src="Logo.png" alt="2Pint"><div class="countdown" id="countdown" role="timer" aria-live="off"><span>Automatically closing</span><strong id="countdown-time">in 5:00</strong></div></div><div class="product-brand"><img class="product-icon" src="DeployR-Icon.png" alt=""><span class="product-name">DeployR</span></div><div class="top-meta" id="device-title">Device preparation</div></div></header>
+  <header class="topbar"><div class="topbar-inner"><div class="brand-group"><img class="brand-image" src="Logo.png" alt="2Pint"><div class="countdown" id="countdown"><span>Automatically closing</span><div class="countdown-controls"><strong id="countdown-time" role="timer" aria-live="off">in 5:00</strong><button id="countdown-toggle" type="button" aria-label="Pause automatic submission" disabled>Pause</button></div></div></div><div class="product-brand"><img class="product-icon" src="DeployR-Icon.png" alt=""><span class="product-name">DeployR</span></div><div class="top-meta" id="device-title">Device preparation</div></div></header>
   <main class="shell">
     <div class="layout">
       <div class="sidebar">
@@ -235,6 +243,9 @@
       let setupReady = false;
       let submitted = false;
       let countdownTimer;
+      let countdownRemaining = 300000;
+      let countdownDeadline;
+      let countdownPaused = false;
       const field = (id) => $(id).value.trim();
       const selected = (name) => form.querySelector(`input[name="${name}"]:checked`).value;
       const error = (message) => { $('error').textContent = message; $('error').hidden = !message; };
@@ -433,12 +444,15 @@
       }
 
       function startCountdown() {
-        const deadline = Date.now() + 300000;
+        countdownDeadline = Date.now() + countdownRemaining;
+        $('countdown-toggle').disabled = false;
         countdownTimer = setInterval(() => {
-          const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+          countdownRemaining = Math.max(0, countdownDeadline - Date.now());
+          const remaining = Math.ceil(countdownRemaining / 1000);
           $('countdown-time').textContent = `in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
           if (remaining > 0) return;
           clearInterval(countdownTimer);
+          $('countdown-toggle').disabled = true;
           updateName();
           if ($('inventory-dialog').open) $('inventory-dialog').close();
           showStep(reviewStep);
@@ -566,6 +580,20 @@
       });
       $('next').addEventListener('click', () => { const message = validate(step); if (message) error(message); else showStep(step + 1); });
       $('back').addEventListener('click', () => showStep(step - 1));
+      $('countdown-toggle').addEventListener('click', () => {
+        countdownPaused = !countdownPaused;
+        if (countdownPaused) {
+          countdownRemaining = Math.max(0, countdownDeadline - Date.now());
+          clearInterval(countdownTimer);
+          const remaining = Math.ceil(countdownRemaining / 1000);
+          $('countdown-time').textContent = `in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+        } else {
+          startCountdown();
+        }
+        $('countdown').querySelector('span').textContent = countdownPaused ? 'Countdown paused' : 'Automatically closing';
+        $('countdown-toggle').textContent = countdownPaused ? 'Resume' : 'Pause';
+        $('countdown-toggle').setAttribute('aria-label', countdownPaused ? 'Resume automatic submission' : 'Pause automatic submission');
+      });
       for (const button of document.querySelectorAll('.step')) button.addEventListener('click', () => {
         const target = Number(button.dataset.step);
         for (let index = 0; index < target; index++) {
@@ -583,6 +611,7 @@
         }
         submitted = true;
         clearInterval(countdownTimer);
+        $('countdown-toggle').disabled = true;
         $('countdown').querySelector('span').textContent = 'Continuing to DeployR';
         $('countdown-time').textContent = '';
         form.querySelectorAll('input[data-output]').forEach((input) => input.remove());
