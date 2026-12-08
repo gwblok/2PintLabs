@@ -1,8 +1,45 @@
+<#
+.SYNOPSIS
+Defines a hardware-based computer naming function.
+
+.DESCRIPTION
+Build-ComputerName reads hardware information using CIM. By default it returns
+the generated name. Use -Apply to rename the running Windows computer, or
+-DeployR in a DeployR task sequence (including WinPE) to set ComputerName for
+the deployed OS. WinPE requires CIM/WMI support and DeployR.Utility.
+
+.EXAMPLE
+. .\Build-ComputerName.ps1
+Build-ComputerName -DeployR
+
+.NOTES
+Author: Gary Blok
+Created:2026 at some point
+Change History:
+2026-12-08 - Added DeployR task sequence support and PowerShell 7-compatible Dell inventory.
+#>
+
 
 function Build-ComputerName {
+    <#
+    .SYNOPSIS
+    Generates a computer name from the device manufacturer, model, and serial.
+    .PARAMETER Apply
+    Renames the running Windows computer unless -DeployR is specified.
+    .PARAMETER DeployR
+    Sets the DeployR ComputerName task sequence variable instead of renaming
+    the running computer. Imports DeployR.Utility if needed.
+    .EXAMPLE
+    Build-ComputerName
+    .EXAMPLE
+    Build-ComputerName -Apply
+    .EXAMPLE
+    Build-ComputerName -DeployR
+    #>
     [CmdletBinding()]
     param(
-        [switch]$Apply
+        [switch]$Apply,
+        [switch]$DeployR
     )
 
     $ComputerSystem = Get-CimInstance -ClassName Win32_ComputerSystem
@@ -59,7 +96,6 @@ function Build-ComputerName {
     }
     elseif($Manufacturer -match "Dell"){
         $Manufacturer = "Dell"
-        $Model = (Get-WmiObject -Class:Win32_ComputerSystem).Model
         $ModelNumber = $Model -replace "[^0-9]" , ''
         if ($Model-match "Latitude"){$Model = "DL-$($ModelNumber)"}#{$Model = $Model.replace("Latitude","L")}
         elseif($Model-match "OptiPlex"){$Model = "DO-$($ModelNumber)"}#{$Model = $Model.replace("OptiPlex","O")}
@@ -114,7 +150,18 @@ function Build-ComputerName {
         Write-Output "Your LOGIC Failed, you need to see why it was coming up longer than 15, so you can fix it, instead of having it use the bandaid"
         Write-Output "-------------------------------------------------------------------------------------------------------------------------------"
     }
-    if ($Apply){
+    if ($DeployR){
+        if (-not (Get-Module -Name DeployR.Utility)){
+            if (Get-Module -Name DeployR.Utility -ListAvailable){
+                Import-Module DeployR.Utility -ErrorAction Stop
+            }
+            else {
+                Import-Module 'X:\_2P\Client\PSModules\DeployR.Utility\DeployR.Utility.psd1' -ErrorAction Stop
+            }
+        }
+        Set-Item -LiteralPath 'TSEnv:ComputerName' -Value $ComputerName -ErrorAction Stop
+    }
+    elseif ($Apply){
         rename-computer -NewName $ComputerName -Force -Verbose
     }
     return $ComputerName
