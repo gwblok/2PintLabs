@@ -39,6 +39,11 @@
 	Updates certificate references and restarts DeployR, MOM, StifleR, Action Hub,
 	2PXE, and iPXE Anywhere Web Service.
 
+.EXAMPLE
+	.\PostCertRenewalUpdates.ps1 -WhatIf
+	Previews certificate-store changes, registry updates, and service restarts
+	without modifying stores, registry values, services, or transcript files.
+
 .NOTES
 	Implementation with Certify The Web:
 	Use Certify The Web (https://certifytheweb.com/) to automatically renew the
@@ -64,8 +69,9 @@
 	  CertificateThumbprint beforehand.
 	  This script updates HostCertificateThumbprint but does not change lookup mode.
 	- Registry targets are updated even if the corresponding product is absent.
-	- WhatIf/Confirm apply to registry updates and service restarts, not certificate
-	  store changes or transcript creation. Do not treat WhatIf as a full dry run.
+	- WhatIf previews changes using read-only queries and does not create logs.
+	  A matching certificate and read access to stores, HKLM, and services are
+	  still required. Confirm also applies to certificate-store changes.
 
 	Author: Not specified
 	Created: Not specified
@@ -76,6 +82,7 @@
 	2026-12-08: Added 2PXE host certificate thumbprint updates and service restart.
 	2026-12-08: Added per-service restart progress messages in the service loop.
 	2026-12-08: Added iPXE Anywhere Web Service thumbprint updates and service restart.
+	2026-12-08: Extended WhatIf to certificate stores and transcript creation.
 
 .LINK
 	https://certifytheweb.com/
@@ -92,12 +99,19 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $logRoot = 'D:\ServerAutomationLogs'
-if (-not (Test-Path -Path $logRoot)) {
-	New-Item -Path $logRoot -ItemType Directory -Force | Out-Null
+$transcriptStarted = $false
+if ($WhatIfPreference) {
+	Write-Host "WhatIf: No changes will be made; transcript creation in $logRoot is skipped." -ForegroundColor Yellow
 }
+else {
+	if (-not (Test-Path -Path $logRoot)) {
+		New-Item -Path $logRoot -ItemType Directory -Force | Out-Null
+	}
 
-$logFile = Join-Path $logRoot ("PostCertRenewalUpdates_{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
-Start-Transcript -Path $logFile -Force | Out-Null
+	$logFile = Join-Path $logRoot ("PostCertRenewalUpdates_{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+	Start-Transcript -Path $logFile -Force | Out-Null
+	$transcriptStarted = $true
+}
 
 #region Functions
 function Get-RegistryThumbprintTarget {
@@ -223,6 +237,7 @@ function Restart-ServiceWithWait {
 }
 
 function Remove-CertificateFromStore {
+	[CmdletBinding(SupportsShouldProcess = $true)]
 	param(
 		[Parameter(Mandatory)]
 		[string]$StoreName,
@@ -244,27 +259,37 @@ function Remove-CertificateFromStore {
 		[System.Security.Cryptography.X509Certificates.StoreLocation]::$StoreLocation
 	)
 
-	$store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-	$certificates = @($store.Certificates | Where-Object {
-		($_.Thumbprint.Trim().Replace(' ', '').ToUpperInvariant()) -eq $normalizedThumbprint
-	})
+	try {
+		$store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+		$certificates = @($store.Certificates | Where-Object {
+			($_.Thumbprint.Trim().Replace(' ', '').ToUpperInvariant()) -eq $normalizedThumbprint
+		})
 
-	if (-not $certificates) {
-		Write-Host "No certificate with thumbprint $Thumbprint was found in $StoreLocation\\$StoreName." -ForegroundColor DarkGray
+		if (-not $certificates) {
+			Write-Host "No certificate with thumbprint $Thumbprint was found in $StoreLocation\\$StoreName." -ForegroundColor DarkGray
+			return $false
+		}
+
+		$removed = $false
+		foreach ($certificate in $certificates) {
+			if ($PSCmdlet.ShouldProcess("$StoreLocation\$StoreName -> $($certificate.Thumbprint)", 'Remove certificate')) {
+				$store.Close()
+				$store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+				$store.Remove($certificate)
+				$removed = $true
+				Write-Host "Removed certificate with thumbprint $($certificate.Thumbprint) from $StoreLocation\\$StoreName." -ForegroundColor Yellow
+			}
+		}
+
+		return $removed
+	}
+	finally {
 		$store.Close()
-		return $false
 	}
-
-	foreach ($certificate in $certificates) {
-		$store.Remove($certificate)
-		Write-Host "Removed certificate with thumbprint $($certificate.Thumbprint) from $StoreLocation\\$StoreName." -ForegroundColor Yellow
-	}
-
-	$store.Close()
-	return $true
 }
 
 function Add-CertificateToRootStore {
+	[CmdletBinding(SupportsShouldProcess = $true)]
 	param(
 		[Parameter(Mandatory)]
 		[System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate
@@ -275,21 +300,29 @@ function Add-CertificateToRootStore {
 		[System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine
 	)
 
-	$store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-	$existing = @($store.Certificates | Where-Object {
-		($_.Thumbprint.Trim().Replace(' ', '').ToUpperInvariant()) -eq ($Certificate.Thumbprint.Trim().Replace(' ', '').ToUpperInvariant())
-	})
+	try {
+		$store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+		$existing = @($store.Certificates | Where-Object {
+			($_.Thumbprint.Trim().Replace(' ', '').ToUpperInvariant()) -eq ($Certificate.Thumbprint.Trim().Replace(' ', '').ToUpperInvariant())
+		})
 
-	if ($existing) {
-		Write-Host "Certificate with thumbprint $($Certificate.Thumbprint) is already present in LocalMachine\Root." -ForegroundColor DarkGray
-		$store.Close()
-		return $true
+		if ($existing) {
+			Write-Host "Certificate with thumbprint $($Certificate.Thumbprint) is already present in LocalMachine\Root." -ForegroundColor DarkGray
+			return $true
+		}
+
+		if ($PSCmdlet.ShouldProcess("LocalMachine\Root -> $($Certificate.Thumbprint)", 'Add certificate')) {
+			$store.Close()
+			$store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+			$store.Add($Certificate)
+			Write-Host "Copied certificate to LocalMachine\Root with thumbprint $($Certificate.Thumbprint)." -ForegroundColor Green
+			return $true
+		}
+		return $false
 	}
-
-	$store.Add($Certificate)
-	Write-Host "Copied certificate to LocalMachine\Root with thumbprint $($Certificate.Thumbprint)." -ForegroundColor Green
-	$store.Close()
-	return $true
+	finally {
+		$store.Close()
+	}
 }
 
 #endregion
@@ -312,18 +345,20 @@ try {
 			$currentMomThumbprint = (Get-ItemProperty -Path $momRegistryPath -Name 'CertificateThumbprint' -ErrorAction Stop).'CertificateThumbprint'
 			if (-not [string]::IsNullOrWhiteSpace($currentMomThumbprint)) {
 				Write-Host "Current MOM certificate thumbprint: $currentMomThumbprint" -ForegroundColor Cyan
-				Remove-CertificateFromStore -StoreName Root -Thumbprint $currentMomThumbprint -StoreLocation 'LocalMachine'
 			}
 		}
 		catch {
-			Write-Host "Unable to read current MOM thumbprint from $momRegistryPath; continuing." -ForegroundColor DarkGray
+			Write-Warning "Unable to read current MOM thumbprint from ${momRegistryPath}: $_"
 		}
 	}
 	else {
 		Write-Host "MOM registry path $momRegistryPath was not found; continuing with root-store cleanup only." -ForegroundColor DarkGray
 	}
 
-	Add-CertificateToRootStore -Certificate $certificate
+	if (-not [string]::IsNullOrWhiteSpace($currentMomThumbprint)) {
+		Remove-CertificateFromStore -StoreName Root -Thumbprint $currentMomThumbprint -StoreLocation 'LocalMachine' | Out-Null
+	}
+	Add-CertificateToRootStore -Certificate $certificate | Out-Null
 
 	$targets = @(
 		Get-RegistryThumbprintTarget -Path 'HKLM:\SOFTWARE\2Pint Software\StifleR\Server\GeneralSettings' -Names @('SignalRCertificateThumbprint', 'WSCertificateThumbprint')
@@ -338,7 +373,7 @@ try {
 		Set-RegistryThumbprintValue -Path $target.Path -Names $target.Names -Thumbprint $certificate.Thumbprint
 	}
 
-	Write-Host "Registry thumbprints updated successfully." -ForegroundColor Cyan
+	Write-Host "Registry thumbprint processing completed." -ForegroundColor Cyan
 
 	$serviceTargets = @(
 		@{ Name = 'DeployRService'; DisplayName = 'DeployR' }
@@ -354,8 +389,10 @@ try {
 		Restart-ServiceWithWait -Name $serviceTarget.Name -DisplayName $serviceTarget.DisplayName
 	}
 
-	Write-Host "Service restarts completed successfully." -ForegroundColor Cyan
+	Write-Host "Service restart processing completed." -ForegroundColor Cyan
 }
 finally {
-	Stop-Transcript | Out-Null
+	if ($transcriptStarted) {
+		Stop-Transcript | Out-Null
+	}
 }
