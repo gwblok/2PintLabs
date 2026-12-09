@@ -14,7 +14,7 @@
                     SQLite online (default): consistent copy using sqlite3.exe, DeployR keeps running
                     SQLite offline: stops the DeployR service, copies the database file, starts the service again
                   Exports the DeployR registry configuration
-   StifleR:       Backs up the StifleR ESE databases (StifleR 2.10 and 3.x), database locations are read from the registry
+   StifleR:       Backs up the StifleR ESE databases (StifleR 2.10 and 3.x), using registry locations or default paths
                     Online (default): ESENTUTL.EXE VSS copy while the service is running
                     Offline: stops the StifleR Server service, copies the database folders, starts the service again
                   Exports the StifleR registry configuration (StifleR stores its configuration in the registry)
@@ -41,7 +41,8 @@
    .REQUIREMENTS
    Must be run as Admin
    The StifleR online database backup will only work on Windows Server 2016 or higher
-   The SqlServer PowerShell module (Install-Module SqlServer), not needed on a SQLite only DeployR server
+   The SqlServer PowerShell module for SQL Server backups; if approved in settings, installs from PSGallery for all users
+   Automatic installation requires PowerShellGet, access to PSGallery, and an available NuGet package provider
    sqlite3.exe for the online SQLite backup (optional, see NOTE above)
    The SQL Server service account needs write permissions to the backup folder
 
@@ -55,6 +56,14 @@
     DATE: 12/06/2026
 
     CHANGE LOG:
+    2026-12-08 : Add an enabled-by-default setting to install the missing SqlServer module from PSGallery for all users.
+                 Log installation and import failures and distinguish unavailable SQL tools from missing databases.
+    2026-12-08 : Resolve each StifleR database path from its registry override or the ProgramData default.
+                 Select named database files instead of the first .edb file; report missing databases and registry read failures.
+                 Verify online and offline database backup files, report ESENTUTL launch errors, and clean up its temporary files.
+                 Do not stop the StifleR service for an offline backup when no database files were found.
+    Local configuration changes (date not recorded): Use D: as the shared volume root for maintenance, health check,
+                 backup, and archive paths; disable the remote archive destination; export the 2Pint Software root registry key.
     1.0.0.0 : 12/06/2026 : Initial version. Based on StifleR_Backup.ps1 (1.0.0.7) and the iPXE Anywhere backup script.
                            StifleR 2.6 support removed, StifleR 2.10 and 3.x supported. Added StifleR offline backup option,
                            DeployR SQL database backup, DeployR and StifleR registry exports, and version based
@@ -81,20 +90,24 @@ $BackupStifleR = $true
 $BackupStifleRSQLHistory = $false # Not used in most DeployR setups, set to $true if the StifleR SQL History database is in use
 $BackupiPXEAnywhere = $true
 
+# Allow automatic installation of the SqlServer module from PSGallery for all users when SQL backup is enabled
+$AutoInstallSqlServerModule = $true
+
 # Maintenance Solution Scripts Location
-$MaintenancePath = "E:\2Pint_Maintenance"
+$VolumeRoot = "D:"
+$MaintenancePath = "$VolumeRoot\2Pint_Maintenance"
 
 # HealthCheck Solution Scripts Location (Optional)
-$HealthCheckPath = "E:\2Pint_HealthCheck"
+$HealthCheckPath = "$VolumeRoot\2Pint_HealthCheck"
 
 # Local backup folder (one subfolder per backup run)
-$MainBackupPath = "E:\2Pint_Backup\DeployR_Server_Backup"
+$MainBackupPath = "$VolumeRoot\2Pint_Backup\DeployR_Server_Backup"
 
 # Local archive folder (zip files)
-$ArchivePath = "E:\2Pint_Backup_Archive"
+$ArchivePath = "$VolumeRoot\2Pint_Backup_Archive"
 
 # Remote archive folder (set to "" to skip the remote copy)
-$RemoteDestination = "\\FS01\Backup\2Pint"
+$RemoteDestination = "" #\\FS01\Backup\2Pint
 
 # Retention in days (set to 0 to disable cleanup)
 $BackupRetentionDays = 7
@@ -143,12 +156,13 @@ $StifleROfflineBackup = $false
 $StifleRServiceTimeoutSeconds = 300 # How long to wait for the service to stop or start
 
 # StifleR 3.x ESE databases (also used by StifleR 2.10)
-# The database folders are read from these values in the registry key below
+# Missing registry values use the corresponding default folders under ProgramData.
 $StifleRSettingsKey = "HKLM:\SOFTWARE\2Pint Software\StifleR\Server\GeneralSettings"
+$StifleRDefaultDatabasePath = "$env:ProgramData\2Pint Software\StifleR\Server\Databases"
 $StifleRDatabases = @(
-    "HistoryDatabasePath"
-    "MainDatabasePath"
-    "NewLocationDatabasePath"
+    @{ Name = "History"; Value = "HistoryDatabasePath" }
+    @{ Name = "Main"; Value = "MainDatabasePath" }
+    @{ Name = "NewLocations"; Value = "NewLocationDatabasePath" }
 )
 
 # The Locations database (LocationDatabasePath) is only used when upgrading from earlier StifleR versions, set to $true to include it
@@ -159,6 +173,7 @@ $BackupStifleRLocationDatabase = $false
 $RegistryExports = @(
     @{ Name = "StifleR"; Enabled = $BackupStifleR; Key = "HKLM\SOFTWARE\2Pint Software\StifleR"; File = "StifleR\Registry\StifleR.reg" }
     @{ Name = "DeployR"; Enabled = $BackupDeployR; Key = "HKLM\SOFTWARE\2Pint Software\DeployR"; File = "DeployR\Registry\DeployR.reg" }
+    @{ Name = "2PintRoot"; Enabled = $BackupDeployR; Key = "HKLM\SOFTWARE\2Pint Software"; File = "2PintRoot\Registry\2PintRoot.reg" }
 )
 
 # iPXE Anywhere products to back up the configuration for
@@ -256,7 +271,7 @@ function Backup-SQLDatabaseToFile {
     )
     # Note: SQL Express does not support compression on database backup
     If (!$SqlModuleAvailable) {
-        Write-Log "Cannot back up database $Database, the SqlServer PowerShell module is not installed (Install-Module SqlServer)" -Component $Component -Type 3
+        Write-Log "Cannot back up database $Database, the SqlServer PowerShell module is unavailable. Review the earlier module error" -Component $Component -Type 3
         Return $false
     }
     New-FolderIfMissing -Path (Split-Path -Path $BackupFile -Parent)
@@ -366,16 +381,38 @@ If ($BackupDeployR) {
     }
 }
 
-# Load the SqlServer module if any SQL Server backup may be needed
-# It is only required when a SQL Server database is actually backed up, so a SQLite only server works without it
-$SqlModuleAvailable = [bool](Get-Command -Name Backup-SqlDatabase -ErrorAction SilentlyContinue)
-If (!$SqlModuleAvailable -and ($BackupStifleRSQLHistory -or $BackupiPXEAnywhere -or ($BackupDeployR -and !$DeployRUsesSQLite))) {
-    Try {
-        Import-Module SqlServer -ErrorAction Stop
-        $SqlModuleAvailable = $true
+# Load or install the module only when a configured backup may require SQL Server.
+$SqlModuleAvailable = $false
+If ($BackupStifleRSQLHistory -or $BackupiPXEAnywhere -or ($BackupDeployR -and !$DeployRUsesSQLite)) {
+    $SqlModuleInstalled = [bool](Get-Module -ListAvailable -Name SqlServer)
+    If (!$SqlModuleInstalled) {
+        If ($AutoInstallSqlServerModule) {
+            Try {
+                Write-Log "Installing the SqlServer PowerShell module from PSGallery for all users" -Component "SQL"
+                Install-Module -Name SqlServer -Repository PSGallery -Scope AllUsers -Force -ErrorAction Stop
+                $SqlModuleInstalled = $true
+                Write-Log "SqlServer PowerShell module installation completed" -Component "SQL"
+            }
+            Catch {
+                Write-Log "Failed to install the SqlServer PowerShell module: $($_.Exception.Message)" -Component "SQL" -Type 3
+                $BackupErrors = $true
+            }
+        }
+        Else {
+            Write-Log "The SqlServer PowerShell module is not installed and automatic installation is disabled. Install it with Install-Module SqlServer" -Component "SQL" -Type 3
+            $BackupErrors = $true
+        }
     }
-    Catch {
-        Write-Log "The SqlServer PowerShell module is not installed (Install-Module SqlServer). SQL Server databases cannot be backed up or detected" -Type 2
+
+    If ($SqlModuleInstalled) {
+        Try {
+            Import-Module SqlServer -ErrorAction Stop
+            $SqlModuleAvailable = $true
+        }
+        Catch {
+            Write-Log "Failed to import the SqlServer PowerShell module: $($_.Exception.Message)" -Component "SQL" -Type 3
+            $BackupErrors = $true
+        }
     }
 }
 
@@ -402,33 +439,51 @@ If ($BackupStifleR) {
     If ($StifleRVersion -and ($StifleRVersion -ge $StifleRMinVersion)) {
         Write-Log "Supported version detected: $StifleRVersion" -Component $Component
 
-        # Read the database folders from the registry
-        $DatabaseValues = @($StifleRDatabases)
-        If ($BackupStifleRLocationDatabase) { $DatabaseValues += "LocationDatabasePath" }
+        # Registry values are only present when the corresponding default has been overridden.
+        $DatabaseDefinitions = @($StifleRDatabases)
+        If ($BackupStifleRLocationDatabase) { $DatabaseDefinitions += @{ Name = "Locations"; Value = "LocationDatabasePath" } }
 
-        $DatabaseFolders = @()
-        $StifleRSettings = Get-ItemProperty -Path $StifleRSettingsKey -ErrorAction SilentlyContinue
+        $DatabaseEntries = @()
+        $StifleRSettings = $null
+        Try {
+            If (Test-Path -Path $StifleRSettingsKey -ErrorAction Stop) {
+                $StifleRSettings = Get-ItemProperty -Path $StifleRSettingsKey -ErrorAction Stop
+            }
+            Else {
+                Write-Log "Registry key $StifleRSettingsKey not found, using default database paths" -Component $Component
+                $StifleRSettings = [pscustomobject]@{}
+            }
+        }
+        Catch {
+            Write-Log "Cannot read StifleR settings from $($StifleRSettingsKey): $($_.Exception.Message)" -Component $Component -Type 3
+            $BackupErrors = $true
+        }
         If (!$StifleRSettings) {
-            Write-Log "Registry key $StifleRSettingsKey not found, cannot locate the StifleR databases" -Component $Component -Type 3
             $BackupErrors = $true
         }
         Else {
-            ForEach ($ValueName in $DatabaseValues) {
-                $Folder = $StifleRSettings.$ValueName
-                If ([string]::IsNullOrEmpty($Folder)) {
-                    Write-Log "$ValueName not set in the registry, skipping" -Component $Component -Type 2
-                }
-                ElseIf (!(Test-Path -Path $Folder)) {
-                    Write-Log "$ValueName points to $Folder, which does not exist, skipping" -Component $Component -Type 2
+            ForEach ($Definition in $DatabaseDefinitions) {
+                $Folder = $StifleRSettings.($Definition.Value)
+                If ([string]::IsNullOrWhiteSpace($Folder)) {
+                    $Folder = Join-Path -Path $StifleRDefaultDatabasePath -ChildPath $Definition.Name
+                    Write-Log "$($Definition.Value) not set in the registry, using default path $Folder" -Component $Component
                 }
                 Else {
-                    Write-Log "$ValueName is $Folder" -Component $Component
-                    $DatabaseFolders += $Folder
+                    Write-Log "$($Definition.Value) is $Folder" -Component $Component
+                }
+
+                $SourcePath = Join-Path -Path $Folder -ChildPath "$($Definition.Name).edb"
+                If (!(Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
+                    Write-Log "StifleR database $SourcePath not found" -Component $Component -Type 3
+                    $BackupErrors = $true
+                }
+                Else {
+                    $DatabaseEntries += @{ Name = $Definition.Name; Folder = $Folder; SourcePath = $SourcePath }
                 }
             }
         }
 
-        If ($StifleROfflineBackup) {
+        If ($StifleROfflineBackup -and $DatabaseEntries.Count -gt 0) {
 
             # Offline backup: stop the service, copy the database folders, start the service again
             Write-Log "Offline backup selected, the $StifleRServiceName service will be stopped during the copy" -Component $Component
@@ -453,16 +508,18 @@ If ($BackupStifleR) {
                         Write-Log "Service $StifleRServiceName was not running, it will not be started after the backup" -Component $Component -Type 2
                     }
 
-                    ForEach ($Folder in $DatabaseFolders) {
+                    ForEach ($Entry in $DatabaseEntries) {
+                        $Folder = $Entry.Folder
                         $Destination = "$StifleRBackupPath\Databases\$(Split-Path -Path $Folder -Leaf)"
                         Write-Log "Copying $Folder to $Destination" -Component $Component
                         & robocopy.exe $Folder $Destination /E /R:2 /W:5 /NP /NFL /NDL | Out-Null
                         # Robocopy exit codes 0-7 are success, 8 and higher are failures
-                        If ($LASTEXITCODE -lt 8) {
+                        $DestinationDatabase = Join-Path -Path $Destination -ChildPath "$($Entry.Name).edb"
+                        If (($LASTEXITCODE -lt 8) -and (Test-Path -LiteralPath $DestinationDatabase -PathType Leaf) -and ((Get-Item -LiteralPath $DestinationDatabase).Length -gt 0)) {
                             Write-Log "Copy of $Folder completed successfully" -Component $Component
                         }
                         Else {
-                            Write-Log "Copy of $Folder failed, robocopy exit code $LASTEXITCODE" -Component $Component -Type 3
+                            Write-Log "Copy of $Folder failed or produced an empty database, robocopy exit code $LASTEXITCODE" -Component $Component -Type 3
                             $BackupErrors = $true
                         }
                     }
@@ -492,62 +549,60 @@ If ($BackupStifleR) {
                 }
             }
         }
-        Else {
+        ElseIf (!$StifleROfflineBackup) {
             # Online backup of the ESE databases using ESENTUTL.EXE
             Write-Log "Online backup selected, using ESENTUTL.EXE" -Component $Component
-            ForEach ($Folder in $DatabaseFolders) {
+            ForEach ($Entry in $DatabaseEntries) {
+                $Database = $Entry.Name
+                $SourcePath = $Entry.SourcePath
+                $DestinationPath = "$StifleRBackupPath\Databases\$(Split-Path -Path $Entry.Folder -Leaf)"
+                $DestinationDatabaseName = "$DestinationPath\$Database.edb"
 
-                $EdbFile = Get-ChildItem -Path $Folder -Filter "*.edb" -File | Select-Object -First 1
-                If (!$EdbFile) {
-                    Write-Log "No .edb file found in $Folder, continue to the next" -Component $Component -Type 2
-                    Continue
-                }
-
-                $Database = $EdbFile.BaseName
-                $SourcePath = $EdbFile.FullName
-                $DestinationPath = "$StifleRBackupPath\Databases\$(Split-Path -Path $Folder -Leaf)"
-                $DestinationDatabaseName = "$DestinationPath\$($EdbFile.Name)"
-
-                If (Test-Path $SourcePath) {
+                If (Test-Path -LiteralPath $SourcePath -PathType Leaf) {
 
                     New-FolderIfMissing -Path $DestinationPath
 
                     Write-Log "$Database.edb found, file size is: $((Get-Item $SourcePath).Length) bytes" -Component $Component
                     Write-Log "Backing up $Database database" -Component $Component
 
-                    # Request temporary files for RedirectStandardOutput and RedirectStandardError
-                    $RedirectStandardOutput = [System.IO.Path]::GetTempFileName()
-                    $RedirectStandardError = [System.IO.Path]::GetTempFileName()
+                    $RedirectStandardOutput = $null
+                    $RedirectStandardError = $null
+                    Try {
+                        $RedirectStandardOutput = [System.IO.Path]::GetTempFileName()
+                        $RedirectStandardError = [System.IO.Path]::GetTempFileName()
+                        $ESENTUTL = Start-Process ESENTUTL.EXE "/y ""$($SourcePath)"" /vssrec epc . /d ""$($DestinationDatabaseName)""" -NoNewWindow -Wait -PassThru -RedirectStandardOutput $RedirectStandardOutput -RedirectStandardError $RedirectStandardError -ErrorAction Stop
 
-                    $ESENTUTL = Start-Process ESENTUTL.EXE "/y ""$($SourcePath)"" /vssrec epc . /d ""$($DestinationDatabaseName)""" -NoNewWindow -Wait -PassThru -RedirectStandardOutput $RedirectStandardOutput -RedirectStandardError $RedirectStandardError
+                        If ((Get-Item $RedirectStandardOutput).Length -gt 0) {
+                            Write-Log "----------- ESENTUTL: Begin Standard Output -----------" -Component $Component
+                            Get-Content $RedirectStandardOutput | Where-Object { $_.Trim() -ne "" } | ForEach-Object { Write-Log $_ -Component $Component }
+                            Write-Log "----------- ESENTUTL: End Standard Output -----------" -Component $Component
+                        }
+                        If ((Get-Item $RedirectStandardError).Length -gt 0) {
+                            Write-Log "----------- ESENTUTL: Begin Standard Error -----------" -Component $Component
+                            Get-Content $RedirectStandardError | Where-Object { $_.Trim() -ne "" } | ForEach-Object { Write-Log $_ -Component $Component -Type 3 }
+                            Write-Log "----------- ESENTUTL: End Standard Error -----------" -Component $Component
+                        }
 
-                    # Log the ESENTUTL Standard Output, skip the empty lines
-                    If ((Get-Item $RedirectStandardOutput).Length -gt 0) {
-                        Write-Log "----------- ESENTUTL: Begin Standard Output -----------" -Component $Component
-                        Get-Content $RedirectStandardOutput | Where-Object { $_.Trim() -ne "" } | ForEach-Object { Write-Log $_ -Component $Component }
-                        Write-Log "----------- ESENTUTL: End Standard Output -----------" -Component $Component
+                        If (($ESENTUTL.ExitCode -eq 0) -and (Test-Path -LiteralPath $DestinationDatabaseName -PathType Leaf) -and ((Get-Item -LiteralPath $DestinationDatabaseName).Length -gt 0)) {
+                            Write-Log "Backup of $Database.edb completed successfully" -Component $Component
+                        }
+                        Else {
+                            Write-Log "Backup of $Database.edb failed or produced an empty file. Exit code is $($ESENTUTL.ExitCode)" -Component $Component -Type 3
+                            $BackupErrors = $true
+                        }
                     }
-
-                    # Log the ESENTUTL Standard Error, skip the empty lines
-                    If ((Get-Item $RedirectStandardError).Length -gt 0) {
-                        Write-Log "----------- ESENTUTL: Begin Standard Error -----------" -Component $Component
-                        Get-Content $RedirectStandardError | Where-Object { $_.Trim() -ne "" } | ForEach-Object { Write-Log $_ -Component $Component -Type 3 }
-                        Write-Log "----------- ESENTUTL: End Standard Error -----------" -Component $Component
-                    }
-
-                    Remove-Item -Path $RedirectStandardOutput, $RedirectStandardError -Force -ErrorAction SilentlyContinue
-
-                    # ESENTUTL error handling
-                    If ($ESENTUTL.ExitCode -eq 0) {
-                        Write-Log "Backup of $Database.edb completed successfully" -Component $Component
-                    }
-                    Else {
-                        Write-Log "Backup of $Database.edb failed. Exit code is $($ESENTUTL.ExitCode)" -Component $Component -Type 3
+                    Catch {
+                        Write-Log "Backup of $Database.edb failed: $($_.Exception.Message)" -Component $Component -Type 3
                         $BackupErrors = $true
+                    }
+                    Finally {
+                        $TemporaryFiles = @($RedirectStandardOutput, $RedirectStandardError) | Where-Object { $_ }
+                        If ($TemporaryFiles) { Remove-Item -Path $TemporaryFiles -Force -ErrorAction SilentlyContinue }
                     }
                 }
                 Else {
-                    Write-Log "$Database.edb not found, continue to the next" -Component $Component -Type 2
+                    Write-Log "$Database.edb not found at $SourcePath" -Component $Component -Type 3
+                    $BackupErrors = $true
                 }
             }
         } # End of online backup
@@ -573,7 +628,11 @@ If ($BackupStifleR) {
     # Backup of SQL History database
     If ($BackupStifleRSQLHistory) {
         Write-Log "BackupStifleRSQLHistory set to $BackupStifleRSQLHistory. Starting SQL History Backup" -Component $Component
-        If (Test-SQLDatabase -Database $StifleRSQLDatabase) {
+        If (!$SqlModuleAvailable) {
+            Write-Log "Cannot detect or back up StifleR SQL History because the SqlServer module is unavailable" -Component $Component -Type 3
+            $BackupErrors = $true
+        }
+        ElseIf (Test-SQLDatabase -Database $StifleRSQLDatabase) {
             If (!(Backup-SQLDatabaseToFile -Database $StifleRSQLDatabase -BackupFile "$StifleRBackupPath\SQLHistory\StifleR.bak" -Component $Component)) {
                 $BackupErrors = $true
             }
@@ -631,7 +690,7 @@ If ($BackupiPXEAnywhere) {
         Write-Log "Found iPXE Anywhere database $iPXEAnywhereSQLDatabase on $SQLInstance" -Component "iPXEAnywhere"
     }
 
-    If (!$iPXEAnywhereDatabaseFound -and !($iPXEAnywhereProducts | Where-Object { $_.ExePath })) {
+    If ($SqlModuleAvailable -and !$iPXEAnywhereDatabaseFound -and !($iPXEAnywhereProducts | Where-Object { $_.ExePath })) {
         Write-Log "iPXE Anywhere (2PXE, iPXE Anywhere WS, or database) not found on this server. Skipping iPXE Anywhere backup" -Component "iPXEAnywhere"
         $BackupiPXEAnywhere = $false
         $iPXEAnywhereAutoSkipped = $true
@@ -645,7 +704,11 @@ If ($BackupiPXEAnywhere) {
     New-FolderIfMissing -Path $iPXEAnywhereBackupPath
 
     # iPXE Anywhere database (required when iPXE Anywhere WS is installed, 2PXE can run without it)
-    If ($iPXEAnywhereDatabaseFound) {
+    If (!$SqlModuleAvailable) {
+        Write-Log "Cannot detect or back up the iPXE Anywhere database because the SqlServer module is unavailable" -Component $Component -Type 3
+        $BackupErrors = $true
+    }
+    ElseIf ($iPXEAnywhereDatabaseFound) {
         If (!(Backup-SQLDatabaseToFile -Database $iPXEAnywhereSQLDatabase -BackupFile "$iPXEAnywhereBackupPath\SQL\$iPXEAnywhereSQLDatabase.bak" -Component $Component)) {
             $BackupErrors = $true
         }
