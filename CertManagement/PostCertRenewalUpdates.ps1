@@ -3,9 +3,82 @@
 	Updates 2Pint registry thumbprints after certificate renewal.
 
 .DESCRIPTION
-	Finds the newest certificate in the LocalMachine\My store issued by
-	Let's Encrypt and updates the StifleR and DeployR registry settings
-	that reference that certificate thumbprint.
+	Run locally after certificate renewal to update these supported 2Pint products:
+	- StifleR Server: SignalRCertificateThumbprint and WSCertificateThumbprint.
+	- StifleR MOM: CertificateThumbprint.
+	- StifleR Action Hub: CertificateThumbprint.
+	- DeployR: CertificateThumbprint.
+	- 2PXE: HostCertificateThumbprint (when CertificateLocateBy is CertificateThumbprint).
+	- iPXE Anywhere Web Service: HostCertificateThumbprint
+	  (when CertificateLocateBy is CertificateThumbprint).
+
+	The script performs the following operations:
+	1. Selects the unexpired certificate with the latest NotAfter date from
+	   Cert:\LocalMachine\My whose issuer matches IssuerMatch. The defaults
+	   match the Let's Encrypt YR1 and YR2 issuers.
+	2. Attempts to remove the certificate referenced by MOM's current thumbprint
+	   from LocalMachine\Root, then adds the selected certificate to that store
+	   if it is not already present.
+	3. Updates the supported products' thumbprint values under
+	   HKLM:\SOFTWARE\2Pint Software, creating missing registry keys as needed.
+	4. Restarts DeployRService, StifleRMom, StifleRServer, StifleRActionHub, 2PXE, and iPXEWS,
+	   waiting up to 30 seconds for each stop and start. Missing services
+	   produce a warning and are skipped.
+	5. Records execution in a timestamped transcript under D:\ServerAutomationLogs.
+
+	Requires an elevated Windows PowerShell session, an existing renewed
+	certificate in LocalMachine\My, and a writable D: drive for transcripts.
+	Service restarts interrupt the affected products; schedule a maintenance
+	window. Adding a certificate to LocalMachine\Root changes machine-wide trust.
+
+.PARAMETER IssuerMatch
+	Certificate issuer strings to match when selecting the newest valid certificate.
+
+.EXAMPLE
+	.\PostCertRenewalUpdates.ps1
+	Updates certificate references and restarts DeployR, MOM, StifleR, Action Hub,
+	2PXE, and iPXE Anywhere Web Service.
+
+.NOTES
+	Implementation with Certify The Web:
+	Use Certify The Web (https://certifytheweb.com/) to automatically renew the
+	Let's Encrypt certificate. Configure its tasks engine to run this PowerShell
+	script after a successful renewal and deployment to LocalMachine\My.
+	The script updates the supported 2Pint products' thumbprints and restarts
+	their services so they use the renewed certificate.
+
+	Run the task on the server hosting the supported products, using an account
+	with administrator access to the certificate stores, HKLM, and services,
+	and write access to D:\ServerAutomationLogs. Ensure IssuerMatch matches the
+	renewed certificate's issuer. Validate the selected certificate, updated
+	thumbprints, service status, and transcript after the first automated run.
+
+	Scope and limitations:
+	- Operates on this computer only; there is no remote-computer parameter.
+	- Does not request, renew, or import a certificate into LocalMachine\My.
+	- Selection is based on issuer and expiration, not subject/SAN or private key.
+	  Verify the selected certificate is appropriate for all configured products.
+	- No certificate updates are implemented for StifleR Dashboard, WMI Agent,
+	  Beacon, or IIS/HTTP.sys bindings.
+	- For 2PXE and iPXE Anywhere Web Service, configure CertificateLocateBy as
+	  CertificateThumbprint beforehand.
+	  This script updates HostCertificateThumbprint but does not change lookup mode.
+	- Registry targets are updated even if the corresponding product is absent.
+	- WhatIf/Confirm apply to registry updates and service restarts, not certificate
+	  store changes or transcript creation. Do not treat WhatIf as a full dry run.
+
+	Author: Not specified
+	Created: Not specified
+	Change History:
+	2026-12-08: Added Action Hub certificate thumbprint updates and service restart.
+	2026-12-08: Documented supported products, workflow, prerequisites, and limitations.
+	2026-12-08: Added Certify The Web post-renewal task implementation notes.
+	2026-12-08: Added 2PXE host certificate thumbprint updates and service restart.
+	2026-12-08: Added per-service restart progress messages in the service loop.
+	2026-12-08: Added iPXE Anywhere Web Service thumbprint updates and service restart.
+
+.LINK
+	https://certifytheweb.com/
 #>
 
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
@@ -255,7 +328,10 @@ try {
 	$targets = @(
 		Get-RegistryThumbprintTarget -Path 'HKLM:\SOFTWARE\2Pint Software\StifleR\Server\GeneralSettings' -Names @('SignalRCertificateThumbprint', 'WSCertificateThumbprint')
 		Get-RegistryThumbprintTarget -Path $momRegistryPath -Names @('CertificateThumbprint')
+		Get-RegistryThumbprintTarget -Path 'HKLM:\SOFTWARE\2Pint Software\StifleR\ActionHub\GeneralSettings' -Names @('CertificateThumbprint')
 		Get-RegistryThumbprintTarget -Path 'HKLM:\SOFTWARE\2Pint Software\DeployR\GeneralSettings' -Names @('CertificateThumbprint')
+		Get-RegistryThumbprintTarget -Path 'HKLM:\SOFTWARE\2Pint Software\2PXE\GeneralSettings' -Names @('HostCertificateThumbprint')
+		Get-RegistryThumbprintTarget -Path 'HKLM:\SOFTWARE\2Pint Software\iPXE Anywhere Web Service\GeneralSettings' -Names @('HostCertificateThumbprint')
 	)
 
 	foreach ($target in $targets) {
@@ -268,9 +344,13 @@ try {
 		@{ Name = 'DeployRService'; DisplayName = 'DeployR' }
 		@{ Name = 'StifleRMom'; DisplayName = 'MOM' }
 		@{ Name = 'StifleRServer'; DisplayName = 'StifleR' }
+		@{ Name = 'StifleRActionHub'; DisplayName = 'StifleR Action Hub' }
+		@{ Name = '2PXE'; DisplayName = '2Pint Software 2PXE' }
+		@{ Name = 'iPXEWS'; DisplayName = '2Pint Software iPXE Anywhere Web Service' }
 	)
 
 	foreach ($serviceTarget in $serviceTargets) {
+		Write-Host "Processing service restart: $($serviceTarget.DisplayName) ($($serviceTarget.Name))..." -ForegroundColor Cyan
 		Restart-ServiceWithWait -Name $serviceTarget.Name -DisplayName $serviceTarget.DisplayName
 	}
 
