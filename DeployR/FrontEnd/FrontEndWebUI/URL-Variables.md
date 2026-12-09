@@ -3,7 +3,7 @@
 Host `WebUI.html`, `config.json`, `locale.json`, `Logo.png`, and `DeployR-Icon.png` together over HTTPS. Serve HTML as `text/html`, JSON as `application/json`, and images as `image/png`. Set `CustomWebUrl` in `Bootstrap.json` (or inject it through 2PXE/iPXE). For the current deployment, use:
 
 ```text
-https://deployr.2p.garytown.com:7281/Web/WebUI.html?make=%MAKEALIAS%&model=%MODELALIAS%&macaddress=%MACADDRESS001%&serialnumber=%SERIALNUMBER%&stiflerversion=%PA_STIFLERVERSION%&networkdhcp=%PA_NETWORKDHCP%&networkgateway=%PA_NETWORKGATEWAY%&networkdnsservers=%PA_NETWORKDNSSERVERS%&diskmodel=%PA_DISKMODEL%&disktype=%PA_DISKTYPE%&networkmacaddress=%PA_NETWORKMACADDRESS%&hostname=%PA_HOSTNAME%&securebootstatus=%PA_SECUREBOOTSTATUS%&tpmversion=%PA_TPMVERSION%&networkadapter=%PA_NETWORKADAPTER%&networkipaddress=%PA_NETWORKIPADDRESS%&networksubnetmask=%PA_NETWORKSUBNETMASK%&diskcount=%PA_DISKCOUNT%&disksizegb=%PA_DISKSIZEGB%&hypervvmname=%PA_HyperVVMName%&hypervhostname=%PA_HyperVHostName%
+https://deployr.2p.garytown.com:7281/Web/WebUI.html?make=%MAKEALIAS%&model=%MODELALIAS%&macaddress=%MACADDRESS001%&serialnumber=%SERIALNUMBER%&stiflerversion=%PA_STIFLERVERSION%&networkdhcp=%PA_NETWORKDHCP%&networkgateway=%PA_NETWORKGATEWAY%&networkdnsservers=%PA_NETWORKDNSSERVERS%&diskmodel=%PA_DISKMODEL%&disktype=%PA_DISKTYPE%&networkmacaddress=%PA_NETWORKMACADDRESS%&hostname=%PA_HOSTNAME%&securebootstatus=%PA_SECUREBOOTSTATUS%&tpmversion=%PA_TPMVERSION%&networkadapter=%PA_NETWORKADAPTER%&networkipaddress=%PA_NETWORKIPADDRESS%&networksubnetmask=%PA_NETWORKSUBNETMASK%&diskcount=%PA_DISKCOUNT%&disksizegb=%PA_DISKSIZEGB%&hypervvmname=%PA_HyperVVMName%&hypervhostname=%PA_HyperVHostName%&computername=%COMPUTERNAME%&isvm=%ISVM%
 ```
 
 For example, the `Variables` section of `Bootstrap.json` can contain:
@@ -11,7 +11,7 @@ For example, the `Variables` section of `Bootstrap.json` can contain:
 ```json
 {
   "Variables": {
-    "CustomWebUrl": "https://deployr.2p.garytown.com:7281/Web/WebUI.html?make=%MAKEALIAS%&model=%MODELALIAS%&macaddress=%MACADDRESS001%&serialnumber=%SERIALNUMBER%&stiflerversion=%PA_STIFLERVERSION%&networkdhcp=%PA_NETWORKDHCP%&networkgateway=%PA_NETWORKGATEWAY%&networkdnsservers=%PA_NETWORKDNSSERVERS%&diskmodel=%PA_DISKMODEL%&disktype=%PA_DISKTYPE%&networkmacaddress=%PA_NETWORKMACADDRESS%&hostname=%PA_HOSTNAME%&securebootstatus=%PA_SECUREBOOTSTATUS%&tpmversion=%PA_TPMVERSION%&networkadapter=%PA_NETWORKADAPTER%&networkipaddress=%PA_NETWORKIPADDRESS%&networksubnetmask=%PA_NETWORKSUBNETMASK%&diskcount=%PA_DISKCOUNT%&disksizegb=%PA_DISKSIZEGB%&hypervvmname=%PA_HyperVVMName%&hypervhostname=%PA_HyperVHostName%"
+    "CustomWebUrl": "https://deployr.2p.garytown.com:7281/Web/WebUI.html?make=%MAKEALIAS%&model=%MODELALIAS%&macaddress=%MACADDRESS001%&serialnumber=%SERIALNUMBER%&stiflerversion=%PA_STIFLERVERSION%&networkdhcp=%PA_NETWORKDHCP%&networkgateway=%PA_NETWORKGATEWAY%&networkdnsservers=%PA_NETWORKDNSSERVERS%&diskmodel=%PA_DISKMODEL%&disktype=%PA_DISKTYPE%&networkmacaddress=%PA_NETWORKMACADDRESS%&hostname=%PA_HOSTNAME%&securebootstatus=%PA_SECUREBOOTSTATUS%&tpmversion=%PA_TPMVERSION%&networkadapter=%PA_NETWORKADAPTER%&networkipaddress=%PA_NETWORKIPADDRESS%&networksubnetmask=%PA_NETWORKSUBNETMASK%&diskcount=%PA_DISKCOUNT%&disksizegb=%PA_DISKSIZEGB%&hypervvmname=%PA_HyperVVMName%&hypervhostname=%PA_HyperVHostName%&computername=%COMPUTERNAME%&isvm=%ISVM%"
   }
 }
 ```
@@ -26,6 +26,8 @@ The page recognizes these query keys. **Only add a `%VARIABLE%` placeholder if y
 | --- | --- |
 | `make`, `model` | Hardware identification from `%MAKEALIAS%` and `%MODELALIAS%`. A make of `Microsoft` or `Microsoft Corporation` with model `Virtual Machine` enables the Hyper-V controls (case-insensitive). |
 | `hostname` | WinPE hostname from `%PA_HOSTNAME%`, if populated before the page opens. Also updates the Keep existing name preview. With no usable value, that preview says "Current name unavailable"; no replacement `ComputerName` is posted. |
+| `computername` | Existing DeployR `%COMPUTERNAME%` variable, distinct from the WinPE hostname. The query key is case-insensitive, so `ComputerName` also works. Enables **Use ComputerName variable**, which previews and posts that value. Missing, `NA`, or unexpanded values disable the option; names must contain 1 to 15 letters, numbers, or hyphens. |
+| `isvm` | DeployR Gather's `%ISVM%` value (`True` or `False`); the query key and value are case-insensitive. With `False`, a supplied `computername`, and no Hyper-V identification, the variable naming option is selected by default. Missing or unrecognized values do not identify a physical device. |
 | `hypervvmname` | VM name from `%PA_HyperVVMName%`. On Microsoft Virtual Machines, selects **Use HyperV Machine Name** by default and supplies the actual preview, review, and posted `ComputerName`. Missing, `NA`, or unexpanded values disable the option. Names must contain 1 to 15 letters, numbers, or hyphens. |
 | `hypervhostname` | Hyper-V host name from `%PA_HyperVHostName%`. Appends the host name after the model on Microsoft Virtual Machines, for example **Running on HV01**. Missing, `NA`, or unexpanded values omit the label. This value is not the VM's own computer name. |
 | `macaddress` | Valid 12-digit MAC (with or without colon/hyphen separators) pre-fills Enter a name as `PC-` plus the MAC and enables MAC-based naming. |
@@ -64,8 +66,9 @@ The form submits by native `POST` to `deployr://submit`, the mechanism in the de
 
 | Variable | When / value |
 | --- | --- |
-| `NamingStrategy` | Always: `None` (keep existing), `Manual`, `HardwareBased`, or `HyperVVMName`. Defaults to `HyperVVMName` on Microsoft Virtual Machines with a supplied VM name; otherwise `None`. |
-| `ComputerName` | Manual, hardware-based, or supplied Hyper-V VM name, at most 15 characters; not posted when keeping the existing name. |
+| `WebUIRan` | Always `True` on a successful manual or automatic form submission; not posted if setup or validation prevents submission. |
+| `NamingStrategy` | Always: `None` (keep existing), `Manual`, `HardwareBased`, `HyperVVMName`, or `CurrentComputerName`. Defaults to `HyperVVMName` on Microsoft Virtual Machines with a supplied VM name, or `CurrentComputerName` on other devices when `isvm=False` and a computer name is supplied. Otherwise defaults to `None`. |
+| `ComputerName` | Manual, hardware-based, supplied Hyper-V VM name, or existing DeployR `ComputerName` variable, at most 15 characters; not posted when keeping the existing name. |
 | `HardwareIdType` | Hardware-based naming only: `Serial` or `MAC`. |
 | `DomainSuffix` | If provided. |
 | `WorkplaceJoin` | Always: `Workgroup`, `EntraID`, `Autopilot`, or `ODJ`. |
