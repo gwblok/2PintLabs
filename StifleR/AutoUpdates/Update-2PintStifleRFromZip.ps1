@@ -1,8 +1,9 @@
 # Assumes you downloaded the items from the DeployRSuite link and placed in your Downloads folder in a folder named DeployRSuite
 # Will extract all of the zip files to a new folder named Extracted, then move all of the installers to the Extracted folder and remove any empty folders and zip files
-# Each installed component (StifleR Server, Dashboards, WMI Agent, ActionHub, Beacon, DeployR) is only updated when the
+# Each installed component (StifleR Server, Dashboards, WMI Agent, ActionHub, Beacon, DeployR, 2PXE 4.0+) is only updated when the
 # extracted MSI ProductVersion is newer than the installed DisplayVersion. Use -Force to install regardless of version.
 # If DeployR itself was upgraded, the boot image is regenerated after a short delay (see -SkipRegenerate / -RegenerateDelaySeconds).
+# 2026-12-09: Add updates from separate 2PXE archives for installed 2PXE 4.0 and later; start the service after updating and update DeployR last.
 
 [CmdletBinding()]
 param(
@@ -273,6 +274,7 @@ $PreReqApps = @(
 [PSCustomObject]@{Title = '2Pint Software StifleR ActionHub'; Installed = $false; Notes = 'OPTIONAL for DeployR Servers'; URL = 'https://documentation.2pintsoftware.com/stifler'}
 [PSCustomObject]@{Title = '2Pint Software iPXE Anywhere WebService'; Installed = $false; Notes = 'OPTIONAL for DeployR Servers'; URL = 'https://documentation.2pintsoftware.com/ipxe-ws'}
 [PSCustomObject]@{Title = '2Pint Software PXE Server'; Installed = $false; Notes = 'OPTIONAL for DeployR Servers'; URL = 'https://documentation.2pintsoftware.com/2pxe-server'}
+[PSCustomObject]@{Title = '2Pint Software iPXE Anywhere 2PXE Service'; Installed = $false; Notes = 'OPTIONAL for DeployR Servers'; URL = 'https://documentation.2pintsoftware.com/2pxe-server'}
 
 )
 
@@ -401,7 +403,76 @@ if ($Installed_2Pint_Software_StifleR_Beacon -and (Test-InstallNeeded -Title '2P
 }
 
 
-#Processes for DeployR
+# Update only existing 2PXE 4.0+ installations from the separate 2PXE archive.
+$TwoPxeApps = @($installedApps | Where-Object {
+    $_.DisplayName -like '2Pint Software iPXE Anywhere 2PXE Service*' -or
+    $_.DisplayName -like '2Pint Software PXE Server*'
+})
+$TwoPxeInstalled = $TwoPxeApps |
+    Where-Object { ConvertTo-NormalizedVersion $_.DisplayVersion } |
+    Sort-Object -Property @{ Expression = { ConvertTo-NormalizedVersion $_.DisplayVersion }; Descending = $true } |
+    Select-Object -First 1
+
+if ($TwoPxeApps.Count -eq 0) {
+    Write-Host '2PXE is not installed. Skipping update.'
+}
+elseif (-not $TwoPxeInstalled) {
+    Write-Host 'Could not determine the installed 2PXE version. Skipping update.' -ForegroundColor Yellow
+}
+elseif ((ConvertTo-NormalizedVersion $TwoPxeInstalled.DisplayVersion) -lt [version]'4.0.0.0') {
+    Write-Host "Installed 2PXE version $($TwoPxeInstalled.DisplayVersion) is older than 4.0. Skipping update." -ForegroundColor Yellow
+}
+else {
+    $TwoPxeZip = Get-ChildItem -Path $sourceFolder -Filter '2PXE-*.zip' -File |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $TwoPxeZip) {
+        Write-Host "No 2PXE zip files found in source folder: $sourceFolder. Skipping update." -ForegroundColor Yellow
+    }
+    else {
+        try {
+            Write-Host "Latest 2PXE zip file found: $($TwoPxeZip.Name)"
+            $TwoPxeTargetFolder = Join-Path -Path "$env:USERPROFILE\Downloads\2PXE\Extracted" -ChildPath ([guid]::NewGuid().ToString())
+            Expand-Archive -Path $TwoPxeZip.FullName -DestinationPath $TwoPxeTargetFolder -Force -ErrorAction Stop
+            $TwoPxeInstallers = @(Get-ChildItem -Path $TwoPxeTargetFolder -Filter 'TwoPint.TwoPxe.Installer.msi' -File -Recurse)
+            if ($TwoPxeInstallers.Count -ne 1) {
+                throw "Expected one 2PXE MSI in the selected archive; found $($TwoPxeInstallers.Count)."
+            }
+            $TwoPxeInstaller = $TwoPxeInstallers[0]
+            Unblock-File -Path $TwoPxeInstaller.FullName -ErrorAction Stop
+            $TwoPxeMsiVersion = ConvertTo-NormalizedVersion (Get-MsiProductVersion -Path $TwoPxeInstaller.FullName)
+            if (-not $TwoPxeMsiVersion -or $TwoPxeMsiVersion -lt [version]'4.0.0.0') {
+                throw "The 2PXE MSI version '$TwoPxeMsiVersion' is not a valid version 4.0 or later."
+            }
+            if (Test-InstallNeeded -Title $TwoPxeInstalled.DisplayName -Msi $TwoPxeInstaller -InstalledApps $TwoPxeApps) {
+                Write-Host "Installing 2PXE update: $($TwoPxeInstaller.Name)"
+                $TwoPxeInstall = Start-Process -FilePath 'msiexec.exe' -ArgumentList "/i `"$($TwoPxeInstaller.FullName)`" /qb! /norestart /l*v C:\Windows\Temp\2PXEInstall.log" -Wait -NoNewWindow -PassThru -ErrorAction Stop
+                if ($TwoPxeInstall.ExitCode -in @(0, 3010, 1641)) {
+                    if ($TwoPxeInstall.ExitCode -ne 0) {
+                        Write-Host '2PXE update installed successfully.' -ForegroundColor Green
+                        Write-Host 'A restart is required to complete the 2PXE update.' -ForegroundColor Yellow
+                    }
+                    else {
+                        try {
+                            Start-Service -Name '2PXE' -ErrorAction Stop
+                            Write-Host '2PXE update installed successfully and the 2PXE service started.' -ForegroundColor Green
+                        }
+                        catch {
+                            Write-Host "2PXE update installed, but the 2PXE service failed to start: $($_.Exception.Message)" -ForegroundColor Red
+                        }
+                    }
+                }
+                else {
+                    Write-Host "2PXE update installation failed with exit code: $($TwoPxeInstall.ExitCode). See C:\Windows\Temp\2PXEInstall.log" -ForegroundColor Red
+                }
+            }
+        }
+        catch {
+            Write-Host "2PXE update failed: $($_.Exception.Message)" -ForegroundColor Red
+        }
+    }
+}
+
+# Process DeployR last so boot image regeneration runs after all other updates.
 if ($Installed_2Pint_Software_DeployR) {
     Write-Host "DeployR is installed. Looking for the latest DeployR update..."
     $DeployRZip = Get-ChildItem -Path $sourceFolder -Filter 'DeployR-*.zip' -File |
