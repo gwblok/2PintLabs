@@ -302,7 +302,8 @@ if ($ImportSteps){
             $StepFile = $_.FullName
             $StepJSON = Get-Content -Path $StepFile -Raw | ConvertFrom-Json
             Write-Host "Importing step definition from file: $StepFile" -ForegroundColor Yellow
-            Import-DeployRStepDefinition -SourceFile $StepFile -Force | Out-Null
+            Import-DeployRStepDefinition -SourceFile $StepFile -Force -ErrorAction Stop | Out-Null
+            Write-Host "Step definition imported successfully (created or updated): $($StepJSON.name) | $($StepJSON.id)" -ForegroundColor Green
         }
     }
 }
@@ -319,7 +320,8 @@ if ($ImportTS) {
             $TSFile = $_.FullName
             $TSJSON = Get-Content -Path $TSFile -Raw | ConvertFrom-Json
             Write-Host "Importing task sequence from file: $TSFile" -ForegroundColor Yellow
-            Import-DeployRTaskSequence -SourceFile $TSFile -Force | Out-Null
+            Import-DeployRTaskSequence -SourceFile $TSFile -Force -ErrorAction Stop | Out-Null
+            Write-Host "Task sequence imported successfully (created or updated): $($TSJSON.name) | $($TSJSON.id)" -ForegroundColor Green
         }
     }
 }
