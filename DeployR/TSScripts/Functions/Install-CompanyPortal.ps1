@@ -14,8 +14,9 @@ Windows 10 build 18362 or later / Windows 11, and Internet access under SYSTEM
 unless PreinstallKitPath is provided. Use native 64-bit PowerShell on a 64-bit OS.
 No DeployR module or task-sequence variables are required.
 
-An equal or newer provisioned version is left unchanged. Temporary files are
-removed; the DISM log remains under Windows\Logs\DISM. Failures are terminating.
+An equal or newer provisioned version is left unchanged. Transient download
+failures are retried up to three times. Temporary files are removed; the DISM
+log remains under Windows\Logs\DISM. Failures are terminating.
 The Download Center package may be older than the Microsoft Store version;
 use your normal Intune/Store management process for subsequent updates.
 
@@ -34,6 +35,7 @@ Author: Copilot
 Created: 2026-12-05
 Change History:
     2026-12-05: Initial SYSTEM-compatible Company Portal provisioning script.
+    2026-12-10: Added download retries, stage logging, and DISM failure details.
 
 Download source (verified 2026-12-05):
 https://www.microsoft.com/en-us/download/details.aspx?id=108156
@@ -44,6 +46,120 @@ https://learn.microsoft.com/en-us/powershell/module/dism/add-appxprovisionedpack
 param(
     [string]$PreinstallKitPath
 )
+
+function Test-TransientDownloadError {
+    param([Parameter(Mandatory)][System.Exception]$Exception)
+
+    $queue = [System.Collections.Generic.Queue[System.Exception]]::new()
+    $queue.Enqueue($Exception)
+    $networkError = $false
+    $statusCode = $null
+    while ($queue.Count -gt 0) {
+        $current = $queue.Dequeue()
+        if ($current -is [System.AggregateException]) {
+            foreach ($inner in $current.InnerExceptions) {
+                $queue.Enqueue($inner)
+            }
+        }
+        elseif ($current.InnerException) {
+            $queue.Enqueue($current.InnerException)
+        }
+
+        $statusProperty = $current.PSObject.Properties['StatusCode']
+        if ($statusProperty -and $null -ne $statusProperty.Value) {
+            $statusCode = [int]$statusProperty.Value
+        }
+        if ($current -is [System.Net.WebException]) {
+            if ($current.Response -and $current.Response.PSObject.Properties['StatusCode']) {
+                $statusCode = [int]$current.Response.StatusCode
+            }
+            if ($current.Status.ToString() -in @(
+                'ConnectFailure', 'ConnectionClosed', 'KeepAliveFailure',
+                'NameResolutionFailure', 'ProxyNameResolutionFailure',
+                'ReceiveFailure', 'SendFailure', 'Timeout', 'PipelineFailure'
+            )) {
+                $networkError = $true
+            }
+        }
+        elseif ($current -is [System.Net.Sockets.SocketException] -or
+                $current -is [System.TimeoutException] -or
+                $current.GetType().FullName -eq 'System.Net.Http.HttpRequestException') {
+            $networkError = $true
+        }
+    }
+
+    if ($null -ne $statusCode) {
+        return $statusCode -eq 408 -or $statusCode -eq 429 -or ($statusCode -ge 500 -and $statusCode -lt 600)
+    }
+    return $networkError
+}
+
+function Save-CompanyPortalKit {
+    param(
+        [Parameter(Mandatory)][string]$Uri,
+        [Parameter(Mandatory)][string]$Destination
+    )
+
+    $maxAttempts = 3
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        if (Test-Path -LiteralPath $Destination) {
+            Remove-Item -LiteralPath $Destination -Force -ErrorAction Stop
+        }
+        Write-Host "Downloading Company Portal preinstall kit (attempt $attempt of $maxAttempts) from $Uri"
+        try {
+            Invoke-WebRequest -Uri $Uri -OutFile $Destination -UseBasicParsing -ErrorAction Stop
+        }
+        catch {
+            if ($attempt -ge $maxAttempts -or -not (Test-TransientDownloadError -Exception $_.Exception)) {
+                throw
+            }
+            Write-Warning "Download attempt $attempt failed: $($_.Exception.Message). Retrying in 5 seconds."
+            Start-Sleep -Seconds 5
+            continue
+        }
+
+        $download = Get-Item -LiteralPath $Destination -ErrorAction Stop
+        if ($download.PSIsContainer -or $download.Length -le 0) {
+            throw "Downloaded preinstall kit is empty or not a file: '$Destination'."
+        }
+        Write-Host "Download completed: $($download.Length) bytes saved to '$Destination'. ZIP extraction will validate the archive."
+        return
+    }
+}
+
+function Write-CompanyPortalFailure {
+    param(
+        [Parameter(Mandatory)][System.Management.Automation.ErrorRecord]$Failure,
+        [Parameter(Mandatory)][string]$Stage,
+        [Parameter(Mandatory)][string]$DismLogPath,
+        [Parameter(Mandatory)][bool]$DismInProgress
+    )
+
+    Write-Warning "Company Portal failed during: $Stage."
+    Write-Host "Error category: $($Failure.CategoryInfo); error ID: $($Failure.FullyQualifiedErrorId)"
+    $exception = $Failure.Exception
+    while ($exception) {
+        Write-Host ("Exception: {0}; HRESULT: 0x{1:X8}; message: {2}" -f $exception.GetType().FullName, $exception.HResult, $exception.Message)
+        $exception = $exception.InnerException
+    }
+
+    if (-not $DismInProgress) {
+        Write-Host 'The failure did not occur during a DISM operation.'
+        return
+    }
+    Write-Host "DISM log: $DismLogPath"
+    try {
+        if (-not (Test-Path -LiteralPath $DismLogPath -PathType Leaf -ErrorAction Stop)) {
+            Write-Warning 'DISM did not create its log file.'
+            return
+        }
+        Write-Host 'Last 80 lines of the DISM log:'
+        Get-Content -LiteralPath $DismLogPath -Tail 80 -ErrorAction Stop | ForEach-Object { Write-Host $_ }
+    }
+    catch {
+        Write-Warning "Unable to read the DISM log: $($_.Exception.Message)"
+    }
+}
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -89,23 +205,30 @@ $logPath = Join-Path $logDirectory "Install-CompanyPortal-$runId.log"
 New-Item -ItemType Directory -Path $logDirectory -Force -ErrorAction Stop | Out-Null
 New-Item -ItemType Directory -Path $workingDirectory -ErrorAction Stop | Out-Null
 
+$stage = 'initialization'
+$dismInProgress = $false
 try {
     Write-Host "Provisioning Company Portal as '$($identity.Name)' on $architecture Windows. DISM log: $logPath"
     if ($PreinstallKitPath) {
+        $stage = 'checking the local preinstall kit'
         $kitFile = Get-Item -LiteralPath $PreinstallKitPath -ErrorAction Stop
-        if ($kitFile.PSIsContainer -or $kitFile.Extension -ne '.zip') {
-            throw 'PreinstallKitPath must point to the Microsoft preinstall kit ZIP file.'
+        if ($kitFile.PSIsContainer -or $kitFile.Extension -ne '.zip' -or $kitFile.Length -le 0) {
+            throw 'PreinstallKitPath must point to a non-empty Microsoft preinstall kit ZIP file.'
         }
         $zipPath = $kitFile.FullName
+        Write-Host "Using local preinstall kit '$zipPath' ($($kitFile.Length) bytes)."
     }
     else {
+        $stage = 'downloading the preinstall kit'
         $zipPath = Join-Path $workingDirectory 'CompanyPortal-PreinstallKit.zip'
-        Write-Host "Downloading Company Portal preinstall kit from $downloadUrl"
-        Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -UseBasicParsing -ErrorAction Stop
+        Save-CompanyPortalKit -Uri $downloadUrl -Destination $zipPath
     }
 
+    $stage = 'extracting the preinstall kit'
     $packageDirectory = Join-Path $workingDirectory 'Package'
     Expand-Archive -LiteralPath $zipPath -DestinationPath $packageDirectory -ErrorAction Stop
+    Write-Host "Preinstall kit ZIP extracted successfully to '$packageDirectory'."
+    $stage = 'validating the Company Portal bundle'
     $bundles = @(Get-ChildItem -LiteralPath $packageDirectory -Filter '*.appxbundle' -File -Recurse -ErrorAction Stop)
     if ($bundles.Count -ne 1) {
         throw "Expected one app bundle in the preinstall kit; found $($bundles.Count)."
@@ -132,19 +255,27 @@ try {
         throw "Unexpected app bundle identity: '$($manifest.Bundle.Identity.Name)'."
     }
     $targetVersion = [version]$manifest.Bundle.Identity.Version
+    Write-Host "Validated Company Portal bundle version $targetVersion."
     if (-not ($manifest.Bundle.Packages.Package | Where-Object {
         $_.Type -eq 'application' -and $_.Architecture -eq $architecture
     })) {
         throw "The Company Portal bundle does not contain a $architecture application."
     }
 
-    $existing = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop |
-        Where-Object { $_.DisplayName -eq $packageName -and [version]$_.Version -ge $targetVersion })
+    $stage = 'checking the existing provisioned packages with DISM'
+    $dismInProgress = $true
+    $inventory = @(Get-AppxProvisionedPackage -Online -LogPath $logPath -ErrorAction Stop)
+    $dismInProgress = $false
+    $stage = 'checking the existing Company Portal version'
+    $existing = @($inventory | Where-Object {
+        $_.DisplayName -eq $packageName -and [version]$_.Version -ge $targetVersion
+    })
     if ($existing.Count -gt 0) {
         Write-Host "Company Portal $($existing[0].Version) is already provisioned; no changes required."
         return
     }
 
+    $stage = 'validating the license and dependencies'
     $licenses = @(Get-ChildItem -LiteralPath $bundle.DirectoryName -Filter "$($bundle.BaseName)_License*.xml" -File -ErrorAction Stop)
     if ($licenses.Count -eq 0) {
         throw 'The preinstall kit is missing the app license. Provisioning without a license is not attempted.'
@@ -159,12 +290,22 @@ try {
     }
 
     Write-Host "Provisioning Company Portal $targetVersion with $($dependencies.Count) dependency packages."
+    $stage = 'provisioning Company Portal with DISM'
+    $dismInProgress = $true
     $result = Add-AppxProvisionedPackage -Online -PackagePath $bundle.FullName `
         -DependencyPackagePath $dependencies.FullName -LicensePath $licenses.FullName `
         -Regions All -LogPath $logPath -ErrorAction Stop
+    $dismInProgress = $false
+    Write-Host 'DISM provisioning command completed successfully; checking the provisioned package inventory.'
 
-    $provisioned = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop |
-        Where-Object { $_.DisplayName -eq $packageName -and [version]$_.Version -ge $targetVersion })
+    $stage = 'verifying provisioned packages with DISM'
+    $dismInProgress = $true
+    $inventory = @(Get-AppxProvisionedPackage -Online -LogPath $logPath -ErrorAction Stop)
+    $dismInProgress = $false
+    $stage = 'checking the provisioned Company Portal version'
+    $provisioned = @($inventory | Where-Object {
+        $_.DisplayName -eq $packageName -and [version]$_.Version -ge $targetVersion
+    })
     if ($provisioned.Count -eq 0) {
         throw "Company Portal $targetVersion was not found in the provisioned package inventory after installation."
     }
@@ -174,7 +315,7 @@ try {
     Write-Host "Company Portal $($provisioned[0].Version) is provisioned. Users receive the app at sign-in."
 }
 catch {
-    Write-Warning "Company Portal provisioning failed. Review the error and DISM log (if created): $logPath"
+    Write-CompanyPortalFailure -Failure $_ -Stage $stage -DismLogPath $logPath -DismInProgress $dismInProgress
     throw
 }
 finally {

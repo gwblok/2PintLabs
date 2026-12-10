@@ -12,6 +12,12 @@ catalog-based installation. A failed catalog lookup does not block a supplied
 URL. Existing DCU installations are left unchanged.
 The supplied URL must include a valid executable filename in its path; query
 strings are not included in the downloaded filename.
+Set the optional DCUUseClassic task sequence variable to true to select the
+Classic edition from the catalog; otherwise the Universal edition is selected.
+DCUDownloadURL takes precedence over edition selection, so an override must
+point to the desired edition. An existing installation is not replaced.
+Provided URLs using dl.dell.com are normalized to downloads.dell.com to avoid
+access-denied responses, preserving the scheme, port, path, query, and fragment.
 Before running DCU 5.7.1 or later, sets and verifies the Dell UpdateScheduler
 IgnoreOOBE registry value as DWORD 1 to allow execution during Windows OOBE.
 Restarts Dell Client Management Service afterward and waits up to 30 seconds
@@ -20,6 +26,8 @@ Uses the registry method because the downloaded Dell Update Package is not
 the extracted DCU_Setup installer required for the IGNOREOOBE MSI argument.
 .NOTES
 Change History:
+2026-12-10 - Added catalog selection for Classic or Universal DCU packages.
+2026-11-21 - Automatically normalized dl.dell.com DCU override URLs to downloads.dell.com.
 2026-11-20 - Preserve the executable filename from DCUDownloadURL.
 2026-11-20 - Fixed multi-digit update counts and capped in-progress reporting at 99 percent.
 2026-11-20 - Added DCUDownloadURL override and catalog fallback version reporting.
@@ -51,6 +59,7 @@ if (Get-Module -name "DeployR.Utility"){
     $updateSeverityRating = ${TSEnv:updateSeverityRating}
     $ScanOnly = ${TSEnv:ScanOnly}
     $DCUDownloadURL = ${TSEnv:DCUDownloadURL}
+    $DCUUseClassic = ${TSEnv:DCUUseClassic}
 }
 else {
     #Testing outside of DeployR
@@ -60,6 +69,12 @@ else {
     $updateSeverityRating = "All"
     $ScanOnly = "False"
     $DCUDownloadURL = "https://downloads.dell.com/FOLDER15013620M/1/Dell-Command-Update-Windows-Universal-Application_M9H5F_WIN64_5.7.2_A00.EXE"
+    $DCUUseClassic = "False"
+}
+
+if ($DCUDownloadURL -match '^(https?://)dl\.dell\.com(?=[:/?#]|$)') {
+    $DCUDownloadURL = $DCUDownloadURL -replace '^(https?://)dl\.dell\.com(?=[:/?#]|$)', '${1}downloads.dell.com'
+    Write-Host "Changed DCU download hostname from dl.dell.com to downloads.dell.com to avoid access-denied responses."
 }
 
 $LogPath = "$env:SystemDrive\_2P\Logs"
@@ -82,6 +97,7 @@ if ($updateTypeApplications -eq "true") {[bool]$updateTypeApplications = $true}
 else {[bool]$updateTypeApplications = $false}
 if ($ScanOnly -eq "true") {[bool]$ScanOnly = $true} 
 else {[bool]$ScanOnly = $false}
+[bool]$DCUUseClassic = $DCUUseClassic -eq "true"
 
 #Write Info to Log
 Write-Host "=============================================================================="
@@ -91,6 +107,7 @@ Write-Host "updateTypeDrivers: $updateTypeDrivers"
 Write-Host "updateTypeApplications: $updateTypeApplications"
 Write-Host "updateSeverityRating: $updateSeverityRating"
 Write-Host "ScanOnly: $ScanOnly"
+Write-Host "DCUUseClassic: $DCUUseClassic"
 
 if ($updateTypeBIOSFirmware-eq $false -and $updateTypeDrivers -eq $false -and $updateTypeApplications -eq $false){
     Write-Host "!!Since no boxes are checked, running all updates!!"
@@ -272,7 +289,8 @@ Function Get-DCUAppUpdates {
     [switch]$Latest,
     [switch]$Install,
     [switch]$UseWebRequest,
-    [string]$DownloadURL
+    [string]$DownloadURL,
+    [switch]$Classic
     )
     
     $UseProvidedURL = -not [string]::IsNullOrWhiteSpace($DownloadURL)
@@ -294,8 +312,25 @@ Function Get-DCUAppUpdates {
             if ($Manufacturer -notmatch "Dell"){return "This Function is only for Dell Systems"}
             $SystemSKUNumber = (Get-CimInstance -ClassName Win32_ComputerSystem).SystemSKUNumber
         }
-        $Apps = Get-DCUUpdateList -SystemSKUNumber $SystemSKUNumber -updateType application | Select-Object -Property PackageID, Name, ReleaseDate, DellVersion, VendorVersion, Path
-        $CommandUpdateApps = $Apps | Where-Object {$_.Name -like "*Command | Update*"} | Sort-Object -Property VendorVersion
+        $Apps = Get-DCUUpdateList -SystemSKUNumber $SystemSKUNumber -updateType application -ErrorAction Stop | Select-Object -Property PackageID, Name, ReleaseDate, DellVersion, VendorVersion, Path
+        $CommandUpdateApps = $Apps | Where-Object {$_.Name -like "*Command | Update*"}
+        $Edition = if ($Classic) { 'Classic' } else { 'Universal' }
+        if ($Classic) {
+            $CommandUpdateApps = $CommandUpdateApps | Where-Object {$_.Name -notlike "*Universal*"}
+        }
+        else {
+            $CommandUpdateApps = $CommandUpdateApps | Where-Object {$_.Name -like "*Universal*"}
+        }
+        if (-not $CommandUpdateApps) {
+            throw "No $Edition Dell Command Update package found for system SKU $SystemSKUNumber."
+        }
+        foreach ($App in $CommandUpdateApps) {
+            $ParsedVersion = $null
+            if (-not [version]::TryParse($App.VendorVersion, [ref]$ParsedVersion)) {
+                throw "Invalid Dell Command Update version '$($App.VendorVersion)' for package '$($App.PackageID)'."
+            }
+        }
+        $CommandUpdateApps = $CommandUpdateApps | Sort-Object -Property @{Expression = {[version]$_.VendorVersion}}, ReleaseDate, PackageID
         $CommandUpdateAppsLatest = $CommandUpdateApps | Select-Object -Last 1
     }
     if ($CommandUpdateAppsLatest){
@@ -916,12 +951,14 @@ if ($IntelMCInstaller) {
 if ((Get-DCUVersion) -match "False"){
     # Do the Stuff
     write-host "Checking for Dell Command Update Latest Version"
-    $DCUInstallParameters = @{}
+    $DCUCatalogParameters = @{ Classic = $DCUUseClassic }
+    $DCUInstallParameters = @{ Classic = $DCUUseClassic }
     if (-not [string]::IsNullOrWhiteSpace($DCUDownloadURL)) {
         $DCUInstallParameters.DownloadURL = $DCUDownloadURL
+        Write-Host 'DCUDownloadURL overrides catalog edition selection; the supplied URL must match the desired edition.'
         $DCU = $null
         try {
-            $DCU = Get-DCUAppUpdates -Latest -ErrorAction Stop
+            $DCU = Get-DCUAppUpdates -Latest @DCUCatalogParameters -ErrorAction Stop
             if ($DCU.VendorVersion) {
                 Write-Host "Using URL provided to install DCU, fallback would have been DCU Version $($DCU.VendorVersion)"
             }
@@ -934,7 +971,7 @@ if ((Get-DCUVersion) -match "False"){
         }
     }
     else {
-        $DCU = Get-DCUAppUpdates -Latest
+        $DCU = Get-DCUAppUpdates -Latest @DCUCatalogParameters -ErrorAction Stop
     }
     
     #Write-Host "=============================================================================="

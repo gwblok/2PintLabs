@@ -137,7 +137,7 @@ if ($ComputerFQDN -eq "DEPLOYR.2p.garytown.com") {
     $EnableBackup2GitHub = $true
     $EnableBackup2GitHubTS = $true
     $EnableBackup2GitHubStepDefs = $true
-    $EnableBackup2OneDrive = $true
+    $EnableBackup2OneDrive = $false
     
 }
 #Adding Azure Server for Backups

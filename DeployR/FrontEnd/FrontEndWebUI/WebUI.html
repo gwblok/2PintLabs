@@ -235,7 +235,7 @@
       const hyperVHostName = availableValue('hypervhostname');
       const queryKey = (name) => [...query.keys()].find((key) => key.toLowerCase() === name) || name;
       const currentComputerName = availableValue(queryKey('computername'));
-      const isVM = availableValue(queryKey('isvm')).toLowerCase();
+      const isVM = availableValue(queryKey('isvm')).toLowerCase() === 'true';
       let config;
       let step = 0;
       let apps = [];
@@ -518,7 +518,7 @@
         if (isHyperV && hyperVVMName) $('hyperv-choice').querySelector('input').checked = true;
         $('ts-computer-name-choice').querySelector('input').disabled = !currentComputerName;
         $('ts-computer-name-choice').title = currentComputerName ? '' : 'ComputerName variable unavailable';
-        if (!isHyperV && isVM === 'false' && currentComputerName) $('ts-computer-name-choice').querySelector('input').checked = true;
+        if (!isHyperV && !isVM && currentComputerName) $('ts-computer-name-choice').querySelector('input').checked = true;
         if (query.has('peering')) $('peering').checked = query.get('peering').toLowerCase() !== 'false';
         const mac = macAddress();
         if (mac) $('computer-name').value = `PC-${mac}`;

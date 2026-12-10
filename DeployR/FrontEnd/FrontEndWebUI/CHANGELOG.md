@@ -2,6 +2,10 @@
 
 Notable WebUI changes are recorded by date. Earlier entries were reconstructed from Git history; add new changes under their date.
 
+## 26.12.9
+
+- Default to **Use ComputerName variable** when a name is supplied unless the device is identified as a VM. Hyper-V keeps its VM-name default; `isvm=True` prevents the variable default on other VMs. Missing `ISVM` no longer blocks the default on physical devices.
+
 ## 26.12.8
 
 - Post `WebUIRan=True` on form submission for task-sequence conditions.
