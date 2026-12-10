@@ -9,8 +9,8 @@
 
     The export follows the custom-step filtering rules used by DeployR-Backup.ps1. Referenced
     content items are exported with -Compressed so folder content remains in its downloaded WIM
-    format. Content-item metadata and ID-based content folders are placed directly in
-    StepDefRefContent without an additional name-based wrapper folder.
+    format. Each content item's metadata and ID-based content folder are placed together in
+    a friendly-name folder under StepDefRefContent. Duplicate folder names receive an ID suffix.
     JSON filenames include a sanitized friendly name and the item ID. Content folders and WIM
     filenames remain ID-based for compatibility with DeployR content imports.
     Step definitions with "Test" or "Sample" in their names are excluded from the market export.
@@ -37,6 +37,7 @@
     Change History:
     2026-12-10 - Initial script to export custom step definitions, referenced content, and manifest.
     2026-12-10 - Excluded step definitions with "Test" or "Sample" in their names.
+    2026-12-10 - Grouped referenced content exports into friendly-name folders.
 #>
 
 [CmdletBinding()]
@@ -205,13 +206,23 @@ foreach ($record in $stepDefinitionRecords) {
         $contentItem = $contentItemsById[$contentItemId]
         $versions = @($record.ContentReferences[$contentItemId].ToArray() | Sort-Object -Unique)
         if (-not $manifestContentItems.ContainsKey($contentItemId)) {
-            Write-Host "Exporting referenced content item: $($contentItem.name) | $contentItemId" -ForegroundColor Cyan
-            Export-DeployRContentItem -Id $contentItemId -DestinationFolder $referencedContentPath -Compressed -ErrorAction Stop
-
             $safeContentName = ConvertTo-SafeFileName -Name ([string]$contentItem.name)
+            $contentExportFolderName = $safeContentName
+            $contentExportPath = Join-Path -Path $referencedContentPath -ChildPath $contentExportFolderName
+            if (Test-Path -LiteralPath $contentExportPath) {
+                $contentExportFolderName = "$safeContentName-$contentItemId"
+                $contentExportPath = Join-Path -Path $referencedContentPath -ChildPath $contentExportFolderName
+                if (Test-Path -LiteralPath $contentExportPath) {
+                    throw "Content export folder already exists: $contentExportPath"
+                }
+            }
+
+            Write-Host "Exporting referenced content item: $($contentItem.name) | $contentItemId" -ForegroundColor Cyan
+            Export-DeployRContentItem -Id $contentItemId -DestinationFolder $contentExportPath -Compressed -ErrorAction Stop
+
             $metadataFileName = "$safeContentName-$contentItemId.json"
-            $exportedMetadataFile = Join-Path -Path $referencedContentPath -ChildPath "$contentItemId.json"
-            $metadataFilePath = Join-Path -Path $referencedContentPath -ChildPath $metadataFileName
+            $exportedMetadataFile = Join-Path -Path $contentExportPath -ChildPath "$contentItemId.json"
+            $metadataFilePath = Join-Path -Path $contentExportPath -ChildPath $metadataFileName
             if (-not (Test-Path -LiteralPath $exportedMetadataFile -PathType Leaf)) {
                 throw "Content item export did not create the expected metadata file: $exportedMetadataFile"
             }
@@ -220,8 +231,8 @@ foreach ($record in $stepDefinitionRecords) {
             $manifestContentItems[$contentItemId] = [ordered]@{
                 id = $contentItemId
                 name = [string]$contentItem.name
-                contentFolder = "StepDefRefContent/$contentItemId"
-                metadataFile = "StepDefRefContent/$metadataFileName"
+                contentFolder = "StepDefRefContent/$contentExportFolderName/$contentItemId"
+                metadataFile = "StepDefRefContent/$contentExportFolderName/$metadataFileName"
                 referencedBy = [System.Collections.Generic.List[object]]::new()
             }
         }
