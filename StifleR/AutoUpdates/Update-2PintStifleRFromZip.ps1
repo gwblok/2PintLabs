@@ -1,12 +1,16 @@
 # Assumes you downloaded the items from the DeployRSuite link and placed in your Downloads folder in a folder named DeployRSuite
+# Use -SourceFolder to select a different folder containing the downloaded archives.
 # Will extract all of the zip files to a new folder named Extracted, then move all of the installers to the Extracted folder and remove any empty folders and zip files
 # Each installed component (StifleR Server, Dashboards, WMI Agent, ActionHub, Beacon, DeployR, 2PXE 4.0+) is only updated when the
 # extracted MSI ProductVersion is newer than the installed DisplayVersion. Use -Force to install regardless of version.
-# If DeployR itself was upgraded, the boot image is regenerated after a short delay (see -SkipRegenerate / -RegenerateDelaySeconds).
+# If DeployR was the only product upgraded, regenerate the boot image after a short delay (see -SkipRegenerate / -RegenerateDelaySeconds).
 # 2026-12-09: Add updates from separate 2PXE archives for installed 2PXE 4.0 and later; start the service after updating and update DeployR last.
+# 2026-12-11: Make the source folder configurable with -SourceFolder.
+# 2026-12-11: Only regenerate the boot image when DeployR is the only product upgraded.
 
 [CmdletBinding()]
 param(
+    [string]$SourceFolder = (Join-Path -Path $env:USERPROFILE -ChildPath 'Downloads'),
     [switch]$Force,
     [switch]$SkipRegenerate,
     [string]$BootImageId = '00000003-0000-0000-0000-000000000001',   # Windows PE x64
@@ -14,8 +18,7 @@ param(
     [int]$RegenerateDelaySeconds = 180
 )
 
-$sourceFolder = "$env:USERPROFILE\Downloads\"
-$targetFolder = "$env:USERPROFILE\Downloads\StifleR\Extracted"
+$targetFolder = Join-Path -Path $SourceFolder -ChildPath 'StifleR\Extracted'
 
 
 #region Functions
@@ -181,8 +184,8 @@ function Get-InstalledApps
 #endregion Functions
 
 
-if (!(Test-Path -Path $sourceFolder)) {
-    Write-Host "Source folder does not exist: $sourceFolder"
+if (!(Test-Path -Path $SourceFolder)) {
+    Write-Host "Source folder does not exist: $SourceFolder"
     exit
 }
 if (!(Test-Path -Path $targetFolder)) {
@@ -190,16 +193,16 @@ if (!(Test-Path -Path $targetFolder)) {
 }
 
 #Unblock any Zip files in the source folder
-Get-ChildItem -Path $sourceFolder -Filter *.zip | Unblock-File
+Get-ChildItem -Path $SourceFolder -Filter *.zip | Unblock-File
 
 #Extract each zip file to the target folder, creating a subfolder for each zip file based on its name
-$StifleRZipFiles = @(Get-ChildItem -Path $sourceFolder -Filter StifleR*.zip)
+$StifleRZipFiles = @(Get-ChildItem -Path $SourceFolder -Filter StifleR*.zip)
 if ($StifleRZipFiles.Count -eq 0) {
-    Write-Host "No StifleR zip files found in source folder: $sourceFolder"
+    Write-Host "No StifleR zip files found in source folder: $SourceFolder"
     exit
 }
 if ($StifleRZipFiles.Count -gt 1) {
-    Write-Host "Multiple StifleR zip files found in source folder: $sourceFolder. Lets look for the latest one." -ForegroundColor Green
+    Write-Host "Multiple StifleR zip files found in source folder: $SourceFolder. Lets look for the latest one." -ForegroundColor Green
     $latestZip = $StifleRZipFiles | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     Write-Host "Latest StifleR zip file found: $($latestZip.Name)"
 }
@@ -323,12 +326,16 @@ if ($BlockingUiProcesses.Count -gt 0) {
     }
 }
 
+# Track upgrades before processing StifleR and 2PXE so DeployR regeneration only runs when no other product was upgraded.
+$OtherProductUpgraded = $false
+
 #Install StifleR
 if ($Installed_2Pint_Software_StifleR_Server -and (Test-InstallNeeded -Title '2Pint Software StifleR Server' -Msi $StiflerRServer -InstalledApps $installedApps)) {
     Write-Host "StifleR Server is installed. Installing StifleR Server update..."
     $ServerInstall = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$($StiflerRServer.FullName)`" /qb! /l*v C:\Windows\Temp\StifleRServerInstall.log" -Wait -NoNewWindow -PassThru
     if ($ServerInstall.ExitCode -eq 0) {
         Write-Host "StifleR Server update installed successfully. Starting Service" -ForegroundColor Green
+        $OtherProductUpgraded = $true
         Set-Service -Name StifleRServer -StartupType Automatic
         Start-Service -Name StifleRServer
     } else {
@@ -346,6 +353,7 @@ if ($Installed_2Pint_Software_StifleR_Dashboards -and (Test-InstallNeeded -Title
     $DashboardInstall = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$($Dashboard.FullName)`" /qb! /l*v C:\Windows\Temp\StifleRDashboardInstall.log" -Wait -NoNewWindow -PassThru
     if ($DashboardInstall.ExitCode -eq 0) {
         Write-Host "StifleR Dashboard update installed successfully." -ForegroundColor Green
+        $OtherProductUpgraded = $true
     } else {
         Write-Host "StifleR Dashboard update installation failed with exit code: $($DashboardInstall.ExitCode)" -ForegroundColor Red
     }
@@ -361,6 +369,7 @@ if ($Installed_2Pint_Software_StifleR_WmiAgent -and (Test-InstallNeeded -Title '
     $WMIAgentInstall = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$($WMIAgent.FullName)`" /qb! /l*v C:\Windows\Temp\WMIAgentInstall.log" -Wait -NoNewWindow -PassThru
     if ($WMIAgentInstall.ExitCode -eq 0) {
         Write-Host "StifleR WMI Agent update installed successfully." -ForegroundColor Green
+        $OtherProductUpgraded = $true
         Set-Service -Name StifleRWmiAgent -StartupType Automatic
         Start-Service -Name StifleRWmiAgent
     } else {
@@ -377,6 +386,7 @@ if ($Installed_2Pint_Software_StifleR_ActionHub -and (Test-InstallNeeded -Title 
     $ActionHubInstall = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$($ActionHub.FullName)`" /qb! /l*v C:\Windows\Temp\StifleRActionHubInstall.log" -Wait -NoNewWindow -PassThru
     if ($ActionHubInstall.ExitCode -eq 0) {
         Write-Host "StifleR ActionHub update installed successfully." -ForegroundColor Green
+        $OtherProductUpgraded = $true
         Set-Service -Name StifleRActionHub -StartupType Automatic
         Start-Service -Name StifleRActionHub
     } else {
@@ -392,6 +402,7 @@ if ($Installed_2Pint_Software_StifleR_Beacon -and (Test-InstallNeeded -Title '2P
     $BeaconInstall = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$($Beacon.FullName)`" /qb! /l*v C:\Windows\Temp\StifleRBeaconInstall.log" -Wait -NoNewWindow -PassThru
     if ($BeaconInstall.ExitCode -eq 0) {
         Write-Host "StifleR Beacon update installed successfully." -ForegroundColor Green
+        $OtherProductUpgraded = $true
         Set-Service -Name StifleRBeacon -StartupType Automatic
         Start-Service -Name StifleRBeacon
     } else {
@@ -423,10 +434,10 @@ elseif ((ConvertTo-NormalizedVersion $TwoPxeInstalled.DisplayVersion) -lt [versi
     Write-Host "Installed 2PXE version $($TwoPxeInstalled.DisplayVersion) is older than 4.0. Skipping update." -ForegroundColor Yellow
 }
 else {
-    $TwoPxeZip = Get-ChildItem -Path $sourceFolder -Filter '2PXE-*.zip' -File |
+    $TwoPxeZip = Get-ChildItem -Path $SourceFolder -Filter '2PXE-*.zip' -File |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $TwoPxeZip) {
-        Write-Host "No 2PXE zip files found in source folder: $sourceFolder. Skipping update." -ForegroundColor Yellow
+        Write-Host "No 2PXE zip files found in source folder: $SourceFolder. Skipping update." -ForegroundColor Yellow
     }
     else {
         try {
@@ -447,6 +458,7 @@ else {
                 Write-Host "Installing 2PXE update: $($TwoPxeInstaller.Name)"
                 $TwoPxeInstall = Start-Process -FilePath 'msiexec.exe' -ArgumentList "/i `"$($TwoPxeInstaller.FullName)`" /qb! /norestart /l*v C:\Windows\Temp\2PXEInstall.log" -Wait -NoNewWindow -PassThru -ErrorAction Stop
                 if ($TwoPxeInstall.ExitCode -in @(0, 3010, 1641)) {
+                    $OtherProductUpgraded = $true
                     if ($TwoPxeInstall.ExitCode -ne 0) {
                         Write-Host '2PXE update installed successfully.' -ForegroundColor Green
                         Write-Host 'A restart is required to complete the 2PXE update.' -ForegroundColor Yellow
@@ -475,7 +487,7 @@ else {
 # Process DeployR last so boot image regeneration runs after all other updates.
 if ($Installed_2Pint_Software_DeployR) {
     Write-Host "DeployR is installed. Looking for the latest DeployR update..."
-    $DeployRZip = Get-ChildItem -Path $sourceFolder -Filter 'DeployR-*.zip' -File |
+    $DeployRZip = Get-ChildItem -Path $SourceFolder -Filter 'DeployR-*.zip' -File |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($DeployRZip) {
         try {
@@ -514,8 +526,11 @@ if ($Installed_2Pint_Software_DeployR) {
                         Set-Service -Name DeployRService -StartupType Automatic -ErrorAction Stop
                         Start-Service -Name DeployRService -ErrorAction Stop
 
-                        # DeployR was upgraded, so the boot image needs to be rebuilt; give the service time to come up first
-                        if ($SkipRegenerate) {
+                        # Give the service time to come up before rebuilding, but only when DeployR was the sole product upgraded.
+                        if ($OtherProductUpgraded) {
+                            Write-Host 'Another product was also upgraded, so skipping boot image regeneration.' -ForegroundColor Yellow
+                        }
+                        elseif ($SkipRegenerate) {
                             Write-Host 'SkipRegenerate specified, not regenerating the boot image.' -ForegroundColor Yellow
                         }
                         else {
@@ -535,7 +550,7 @@ if ($Installed_2Pint_Software_DeployR) {
         }
     }
     else {
-        Write-Host "No DeployR zip files found in source folder: $sourceFolder. Skipping update." -ForegroundColor Yellow
+        Write-Host "No DeployR zip files found in source folder: $SourceFolder. Skipping update." -ForegroundColor Yellow
     }
 } else {
     Write-Host "DeployR is not installed. Skipping update."

@@ -4,10 +4,13 @@ Updates 2Pint products with StifleR-first orchestration.
 
 .DESCRIPTION
 Detects installed StifleR Server and DeployR versions, compares against release metadata,
-and then performs download, extraction, and installation steps.
+and then performs download, extraction, and installation steps. When a versioned local
+ZIP is available, it uses that package only if it is newer than the selected web release.
 Checks for update metadata from releases.2pintsoftware.com and downloads release artifacts from the same service.
 Writes CMTrace-compatible logs to C:\ProgramData\2Pint Software\Maintenance\Update-2PintSoftware.log.
 Log entries are appended for each run.
+WhatIf reports installed, web, and local ZIP versions plus the selected source and
+package path without downloading, extracting, installing, or regenerating images.
 
 StifleR is always processed first. The StifleR bundle extraction supports nested zip files
 and installs matching components (Server, Dashboards, WmiAgent, ActionHub, Beacon) when
@@ -36,7 +39,9 @@ Forces a re-download even when package files already exist.
 Optional product filter. Supported values are StifleR Server and DeployR.
 
 .PARAMETER DownloadPath
-Overrides the default root path used for package downloads and extraction.
+Overrides the default root path used for package downloads and extraction. Versioned
+StifleR and DeployR ZIPs in this folder or its 2PintSoftware\Packages subfolder are
+also compared with the selected release-feed version.
 
 .EXAMPLE
 .\Update-2PintSoftware.ps1 -Auto
@@ -205,6 +210,104 @@ function Get-VersionChannel {
     }
 
     return '{0}.{1}' -f $parsedVersion.Major, $parsedVersion.Minor
+}
+
+# Note: Finds the newest versioned local ZIP for a product in the supported source folders.
+function Get-LocalPackageCandidate {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ProductKey,
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$SearchPaths
+    )
+
+    switch ($ProductKey) {
+        'StifleRServer' {
+            $filters = @('StifleR-*.zip', 'StifleRServer-*.zip')
+            $versionPattern = '^(?:StifleR|StifleRServer)-(?<Version>\d+(?:\.\d+){1,3})\.zip$'
+        }
+        'DeployR' {
+            $filters = @('DeployR-*.zip')
+            $versionPattern = '^DeployR-(?<Version>\d+(?:\.\d+){1,3})\.zip$'
+        }
+        default {
+            throw "Unsupported product key for local package lookup: '$ProductKey'."
+        }
+    }
+
+    $files = @(
+        foreach ($searchPath in $SearchPaths) {
+            if (Test-Path -LiteralPath $searchPath -PathType Container) {
+                foreach ($filter in $filters) {
+                    Get-ChildItem -LiteralPath $searchPath -Filter $filter -File
+                }
+            }
+        }
+    ) | Sort-Object -Property FullName -Unique
+
+    $candidates = foreach ($file in $files) {
+        if ($file.Name -match $versionPattern) {
+            $version = ConvertTo-VersionObject -Value $Matches.Version
+            if ($version) {
+                [pscustomobject]@{
+                    Name        = $file.Name
+                    FullName    = $file.FullName
+                    Version     = $Matches.Version
+                    VersionObject = $version
+                    LastWriteTimeUtc = $file.LastWriteTimeUtc
+                }
+            }
+            else {
+                Write-CMTraceLog -Message "Ignoring local package with an invalid version: '$($file.FullName)'." -Type Warning -Component 'Discovery'
+            }
+        }
+        else {
+            Write-CMTraceLog -Message "Ignoring local package with an unsupported filename: '$($file.FullName)'." -Type Warning -Component 'Discovery'
+        }
+    }
+
+    $candidates |
+        Sort-Object -Property @{ Expression = { $_.VersionObject }; Descending = $true }, @{ Expression = { $_.LastWriteTimeUtc }; Descending = $true } |
+        Select-Object -First 1
+}
+
+# Note: Prefers a local ZIP only when it is newer than the selected release-feed package.
+function Select-PreferredPackage {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$WebPackage,
+
+        [Parameter(Mandatory = $false)]
+        [object]$LocalPackage
+    )
+
+    if ($LocalPackage -and (
+            -not $WebPackage.TargetVersionObject -or
+            $LocalPackage.VersionObject -gt $WebPackage.TargetVersionObject
+        )) {
+        return [pscustomobject]@{
+            Source       = 'Local ZIP'
+            Version      = $LocalPackage.Version
+            VersionObject = $LocalPackage.VersionObject
+            Channel      = Get-VersionChannel -Version $LocalPackage.Version
+            IsPreview    = $false
+            Artifact     = $LocalPackage.Name
+            DownloadUrl  = $null
+            LocalPath    = $LocalPackage.FullName
+        }
+    }
+
+    [pscustomobject]@{
+        Source       = 'Web'
+        Version      = $WebPackage.TargetVersion
+        VersionObject = $WebPackage.TargetVersionObject
+        Channel      = $WebPackage.TargetChannel
+        IsPreview    = $WebPackage.TargetIsPreview
+        Artifact     = $WebPackage.TargetArtifact
+        DownloadUrl  = $WebPackage.TargetDownloadUrl
+        LocalPath    = $null
+    }
 }
 
 # Note: Queries a release endpoint and returns the latest channel metadata.
@@ -485,6 +588,8 @@ function Get-2PintVersionStatus {
             TargetIsPreview            = $targetRelease.IsPreview
             TargetDownloadUrl          = $targetRelease.DownloadUrl
             TargetArtifact             = $targetRelease.ArtifactName
+            TargetSource               = 'Web'
+            TargetLocalPath            = $null
             TargetVersionObject        = $targetVersionObject
             ActionRequired             = $actionRequired
             InstallerRegex             = $definition.InstallerRegex
@@ -764,11 +869,96 @@ if (-not $status) {
     return
 }
 
+foreach ($item in $status) {
+    $localPackage = Get-LocalPackageCandidate -ProductKey $item.ProductKey -SearchPaths @($resolvedDownloadPath, $packageFolder)
+    $preferredPackage = Select-PreferredPackage -WebPackage $item -LocalPackage $localPackage
+    $item | Add-Member -NotePropertyName WebVersion -NotePropertyValue $item.TargetVersion
+    $item | Add-Member -NotePropertyName ZipVersion -NotePropertyValue $(if ($localPackage) { $localPackage.Version } else { $null })
+    $selectedPath = if ($preferredPackage.LocalPath) { $preferredPackage.LocalPath } else { $preferredPackage.DownloadUrl }
+    $artifactFile = if ($preferredPackage.Artifact) { $preferredPackage.Artifact } else { '{0}-{1}.zip' -f $item.ProductKey, $preferredPackage.Version }
+    $packagePath = if ($preferredPackage.LocalPath) { $preferredPackage.LocalPath } else { Join-Path -Path $packageFolder -ChildPath $artifactFile }
+    $item | Add-Member -NotePropertyName SelectedPath -NotePropertyValue $selectedPath
+    $item | Add-Member -NotePropertyName PackagePath -NotePropertyValue $packagePath
+
+    $item.TargetVersion = $preferredPackage.Version
+    $item.TargetVersionObject = $preferredPackage.VersionObject
+    $item.TargetChannel = $preferredPackage.Channel
+    $item.TargetIsPreview = $preferredPackage.IsPreview
+    $item.TargetArtifact = $preferredPackage.Artifact
+    $item.TargetDownloadUrl = $preferredPackage.DownloadUrl
+    $item.TargetSource = $preferredPackage.Source
+    $item.TargetLocalPath = $preferredPackage.LocalPath
+
+    if ($preferredPackage.Source -eq 'Local ZIP') {
+        $installedVersionObject = ConvertTo-VersionObject -Value $item.InstalledVersion
+        if ($item.Installed -and $installedVersionObject) {
+            $item.ActionRequired = $installedVersionObject -lt $preferredPackage.VersionObject
+            $sameChannel = (Get-VersionChannel -Version $item.InstalledVersion) -eq $preferredPackage.Channel
+            $item.UpdateAvailable = $item.ActionRequired -and $sameChannel
+            $item.UpgradeAvailable = $item.ActionRequired -and -not $sameChannel
+            $item.Status = if (-not $item.ActionRequired) {
+                'Up To Date'
+            }
+            elseif ($sameChannel) {
+                'Update Available'
+            }
+            else {
+                'Upgrade Available'
+            }
+        }
+        Write-Host "Using newer local package for $($item.Product): $($preferredPackage.Version) ($($preferredPackage.LocalPath))" -ForegroundColor Cyan
+        Write-CMTraceLog -Message "Selected newer local ZIP for '$($item.Product)'. LocalVersion='$($preferredPackage.Version)' WebVersion='$($item.LatestVersion)' Path='$($preferredPackage.LocalPath)'." -Type Info -Component 'Discovery'
+    }
+    elseif ($localPackage) {
+        Write-Host "Local package for $($item.Product) is not newer; using web release $($preferredPackage.Version)." -ForegroundColor DarkGray
+        Write-CMTraceLog -Message "Local ZIP for '$($item.Product)' is not newer than the selected web release. LocalVersion='$($localPackage.Version)' WebVersion='$($preferredPackage.Version)'." -Type Info -Component 'Discovery'
+    }
+    else {
+        Write-Host "No local ZIP found for $($item.Product); using web release $($preferredPackage.Version)." -ForegroundColor DarkGray
+        Write-CMTraceLog -Message "No local ZIP found for '$($item.Product)'; using selected web release '$($preferredPackage.Version)'." -Type Info -Component 'Discovery'
+    }
+}
+
 Write-Host ''
 Write-Host 'Detected product status:' -ForegroundColor Cyan
 $status |
-    Select-Object Product, Installed, InstalledVersion, LatestVersion, LatestAvailableVersion, StableStatus, Status, ActionRequired |
-    Format-Table -AutoSize
+    Select-Object Product, Installed, InstalledVersion, LatestVersion, LatestAvailableVersion, TargetVersion, TargetSource, StableStatus, Status, ActionRequired |
+    Format-Table -AutoSize | Out-Host
+
+if ($WhatIfPreference) {
+    Write-Host 'WhatIf: discovery only; no downloads, extraction, installs, or image regeneration will run.' -ForegroundColor Yellow
+    $plan = foreach ($item in $status) {
+        $action = if (-not $item.Installed -and -not $InstallMissing) {
+            'Skipped: not installed'
+        }
+        elseif ($item.Installed -and -not $item.ActionRequired) {
+            'Skipped: already current'
+        }
+        elseif (-not $item.SelectedPath) {
+            'Failed: no package source'
+        }
+        elseif ($DownloadOnly) {
+            'Would stage package only'
+        }
+        else {
+            'Would install'
+        }
+
+        [pscustomobject]@{
+            Product          = $item.Product
+            InstalledVersion = $item.InstalledVersion
+            WebVersion       = $item.WebVersion
+            ZipVersion       = $item.ZipVersion
+            TargetVersion    = $item.TargetVersion
+            Source           = $item.TargetSource
+            SelectedPath     = $item.SelectedPath
+            PackagePath      = $item.PackagePath
+            Action           = $action
+        }
+    }
+    $plan | Format-List | Out-Host
+    return $plan
+}
 
 $results = @()
 
@@ -818,9 +1008,9 @@ foreach ($item in $status) {
         continue
     }
 
-    if (-not $item.TargetDownloadUrl) {
-        Write-Host "No download URL found for: $($item.Product)" -ForegroundColor Yellow
-        Write-CMTraceLog -Message "No download URL found for '$($item.Product)'." -Type Error -Component 'Process'
+    if (-not $item.TargetDownloadUrl -and -not $item.TargetLocalPath) {
+        Write-Host "No local ZIP or web download URL found for: $($item.Product)" -ForegroundColor Yellow
+        Write-CMTraceLog -Message "No local ZIP or web download URL found for '$($item.Product)'." -Type Error -Component 'Process'
         $results += [pscustomobject]@{
             Product = $item.Product
             InstalledVersion = $item.InstalledVersion
@@ -837,7 +1027,7 @@ foreach ($item in $status) {
 
     $doInstall = $Auto
     if (-not $Auto) {
-        $channelType = if ($item.TargetIsPreview) { 'Preview' } else { 'Stable' }
+        $channelType = if ($item.TargetSource -eq 'Local ZIP') { 'Local ZIP' } elseif ($item.TargetIsPreview) { 'Preview' } else { 'Stable' }
         if ($DownloadOnly) {
             $actionText = 'Download'
         }
@@ -868,29 +1058,16 @@ foreach ($item in $status) {
         continue
     }
 
-    if ($WhatIfPreference) {
-        Write-Host "WhatIf active, planning only for: $($item.Product)" -ForegroundColor DarkGray
-        Write-CMTraceLog -Message "WhatIf active for '$($item.Product)'. Action planned only." -Type Info -Component 'Process'
-        $results += [pscustomobject]@{
-            Product = $item.Product
-            InstalledVersion = $item.InstalledVersion
-            TargetVersion = $item.TargetVersion
-            Action = 'Planned'
-            Reason = 'WhatIf mode - download and install were not executed'
-            ExitCode = $null
-            Installer = $null
-            DownloadedFile = $null
-            LogPath = $null
-        }
-        continue
-    }
-
     $artifactFile = if ($item.TargetArtifact) { $item.TargetArtifact } else { '{0}-{1}.zip' -f $item.ProductKey, $item.TargetVersion }
-    $downloadFile = Join-Path -Path $packageFolder -ChildPath $artifactFile
+    $downloadFile = if ($item.TargetLocalPath) { $item.TargetLocalPath } else { Join-Path -Path $packageFolder -ChildPath $artifactFile }
     $extractFolder = Join-Path -Path $extractRoot -ChildPath ('{0}-{1}' -f $item.ProductKey, $item.TargetVersion)
 
     try {
-        if ($ForceDownload -or -not (Test-Path -Path $downloadFile)) {
+        if ($item.TargetLocalPath) {
+            Write-Host "Using selected local package: $downloadFile" -ForegroundColor Cyan
+            Write-CMTraceLog -Message "Using selected local package for '$($item.Product)' from '$downloadFile'." -Type Info -Component 'Download'
+        }
+        elseif ($ForceDownload -or -not (Test-Path -Path $downloadFile)) {
             if ($PSCmdlet.ShouldProcess($downloadFile, 'Download package')) {
                 Write-Host "Downloading package for $($item.Product): $($item.TargetDownloadUrl)" -ForegroundColor Cyan
                 Write-CMTraceLog -Message "Downloading package for '$($item.Product)' from '$($item.TargetDownloadUrl)' to '$downloadFile'." -Type Info -Component 'Download'
