@@ -1,0 +1,19 @@
+;*** BEGIN **********************************************************
+;**                                                                **
+;** Automatically generated on: Thu Dec 17 00:31:47 2026           **
+;**                                                                **
+;** MakeCAB Version: 5.00                                 **
+;**                                                                **
+;*** BEGIN **********************************************************
+[disk list]
+1,Disk 1
+[cabinet list]
+1,1,test.cab
+[file list]
+1,1,WinPE\net\short.inf,11
+1,1,WinPE\Dirxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\Dirxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\Dirxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\Dirxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\Subyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\long.inf,11
+;*** END ************************************************************
+;**                                                                **
+;** Automatically generated on: Thu Dec 17 00:31:47 2026           **
+;**                                                                **
+;*** END ************************************************************
