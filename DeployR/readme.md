@@ -24,11 +24,8 @@ request without replacing files in your checkout, run:
 .\PopulateCustomStepDefs.ps1 -ExportForSharing
 ```
 
-Choose definitions in the selection window, then provide a short description for
-each one. The script creates a timestamped ZIP with the definition JSON, referenced
-content, and contribution metadata. To select by GUID instead of using the window,
-pass `-StepDefinitionId '<guid>'`. Extract the ZIP into a fork of DeployR Companion,
-review its contents, and follow the repository's contribution guide.
+See [Companion/README.md](./Companion/README.md) for the full contribution workflow,
+including fork setup, package review, manifest generation, and pull requests.
 
 Check for uncommitted changes in `StepDefinitions` before running the exporter.
 It preserves curated descriptions and first-publication dates by GUID, reports
