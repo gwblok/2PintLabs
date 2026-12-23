@@ -46,8 +46,8 @@ Install-Module Microsoft.PowerShell.ConsoleGuiTools -Scope CurrentUser
 
 ## Add the package to your fork
 
-1. Review the ZIP contents, including scripts and binary WIM payloads. Remove credentials, private URLs, organization-specific settings, and anything you do not have permission to publish.
-2. Extract the ZIP into the root of your fork. It adds files under `StepDefinitions\StepDefJSONs`, `StepDefinitions\StepDefRefContent`, and `StepDefinitions\DefinitionMetadata`.
+1. Review the ZIP contents, especially every `.ps1` script. Remove credentials, private URLs, organization-specific settings, and anything you do not have permission to publish.
+2. Extract the ZIP into the root of your fork. It adds files under `StepDefinitions\StepDefSources` and `StepDefinitions\DefinitionMetadata`. Content items are not exported; Content options are left empty.
 3. From the repository root, regenerate the manifest:
 
    ```powershell
