@@ -15,3 +15,10 @@ Apply these rules to the relevant files. The maintained reference is [CodeStanda
 - Start with a clear title and purpose. Include prerequisites, numbered steps, examples, validation, troubleshooting, and limitations when they are relevant.
 - Use language-labeled code fences, descriptive links, and useful image descriptions. Keep examples safe and accurate, and do not expose credentials or invent test results.
 - Update documentation alongside behavior changes. A separate changelog is optional unless the project requires one.
+
+## URLs for Agents to reference for 2Pint Software Help
+
+[2Pint Official Docs](https://documentation.2pintsoftware.com/)
+[2Pint Software Knowledge Base](https://2pintsoftware.my.site.com/s/?language=en_US)
+[2Pint Youtube Channel](https://www.youtube.com/@2PintSoftware)
+[2Pint Reddit for DeployR](https://www.reddit.com/r/DeployR/)
